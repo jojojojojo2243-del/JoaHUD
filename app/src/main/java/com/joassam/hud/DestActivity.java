@@ -153,6 +153,11 @@ public class DestActivity extends Activity {
         tts = new android.speech.tts.TextToSpeech(this, st -> {
             if (st == android.speech.tts.TextToSpeech.SUCCESS) {
                 tts.setLanguage(Locale.KOREAN);
+                try { // 티맵 안내 음성처럼 '길안내' 소리로 → 차 스피커로 잘 나가고 미디어 꺼짐과 덜 엮임
+                    tts.setAudioAttributes(new android.media.AudioAttributes.Builder()
+                            .setUsage(android.media.AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
+                            .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH).build());
+                } catch (Exception ignored) { }
                 tts.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener() {
                     @Override
                     public void onStart(String id) {
@@ -248,6 +253,8 @@ public class DestActivity extends Activity {
     /** 소리로 말한 뒤 then 실행 (음성 출력이 안 되면 바로 실행) */
     private void speak(String text, Runnable then) {
         status.setText("🔊 " + text);
+        soundOn();
+        NavListenerService.log("말함: " + text + (ttsReady ? "" : " (음성 준비 안 됨 — 소리 안 남)"));
         WakeWord.spoke(text);
         String id = "u" + System.nanoTime();
         afterId = id;
@@ -260,6 +267,24 @@ public class DestActivity extends Activity {
         } else {
             handler.postDelayed(() -> runAfterSpeech(id), 400);
         }
+    }
+
+    /** 묻기 전에 소리가 꺼져 있으면 켬 (전에 '띵' 막느라 미디어를 꺼 둔 채 남았거나 볼륨 0) */
+    private boolean soundChecked = false;
+    private void soundOn() {
+        if (soundChecked) return;
+        soundChecked = true;
+        try {
+            WakeWord.restoreMusic(this);
+            android.media.AudioManager am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
+            am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_UNMUTE, 0);
+            int v = am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC);
+            int max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC);
+            if (v < max / 4) {
+                am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, max / 3, 0);
+                NavListenerService.log("미디어 소리가 너무 작음(" + v + "/" + max + ") → " + (max / 3) + "로 올림");
+            }
+        } catch (Exception ignored) { }
     }
 
     private void runAfterSpeech(String id) {
@@ -490,6 +515,7 @@ public class DestActivity extends Activity {
 
     private android.speech.SpeechRecognizer sr;
     private int silent = 0;
+    private int reasked = 0;
 
     /** 앱 안에서 직접 듣기 (구글 창 없이). 말이 늦어도 기다리고, 조용하면 알아서 다시 들음 */
     private void startVoice() {
@@ -542,6 +568,13 @@ public class DestActivity extends Activity {
                             return;
                         }
                         silent = 0;
+                        if (nothing && !nextMode && choices == null && reasked < 1) {
+                            // 처음 물음을 못 들었을 수 있음 (시동 직후 차 블루투스 연결 중 등) → 한 번 더 물음
+                            reasked++;
+                            NavListenerService.log("목적지 말 없음 → 한 번 더 물음");
+                            ask("어디로 갈까요? 없으면 없다고 말씀해 주세요");
+                            return;
+                        }
                         if (nothing && !nextMode && choices == null) {
                             // 목적지를 말하지 않음 → 묻지 않고 바로 HUD
                             NavListenerService.log("목적지 말 없음 → 바로 HUD");
