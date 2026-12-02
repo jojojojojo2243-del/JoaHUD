@@ -74,6 +74,7 @@ public class HudActivity extends Activity {
             RouteGuide.onLocation(loc);
             try {
                 Alerts.onLocation(HudActivity.this, loc);
+                Alerts.voice(HudActivity.this, lastKmh);
             } catch (Throwable ignored) {
             }
         }

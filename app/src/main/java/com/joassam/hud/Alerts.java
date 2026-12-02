@@ -571,6 +571,50 @@ public final class Alerts {
         return d > 180 ? 360 - d : d;
     }
 
+    // ───────── 소리로 경고 (티맵이 안내 중이 아닐 때만 — 안내 중엔 티맵이 말함) ─────────
+    private static int spokenIdx = -1;
+    private static boolean warnedFast = false;
+    private static boolean noDataLogged = false;
+
+    static void voice(Context c, float kmh) {
+        if (count == 0) {
+            if (!noDataLogged) {
+                noDataLogged = true;
+                NavListenerService.log(key(c).isEmpty()
+                        ? "단속카메라 경고 꺼짐: 공공데이터 키가 없음 (설정 → 단속카메라 경고 자료)"
+                        : "단속카메라 자료가 아직 없음 → 받는 중");
+            }
+            return;
+        }
+        if (!c.getSharedPreferences("hud", Context.MODE_PRIVATE).getBoolean("voice_alerts", true)) return;
+        if (NavListenerService.tmapGuiding()) return; // 티맵 안내 중 → 티맵 소리만
+        Hit h = current;
+        int idx = lockIdx;
+        if (h == null || idx < 0) return;
+        if (idx != spokenIdx) {
+            // 속도에 맞춰 미리 알림: 약 15초 전, 200~600m 사이
+            float trigger = Math.max(200f, Math.min(600f, kmh / 3.6f * 15f));
+            if (h.dist > trigger) return;
+            spokenIdx = idx;
+            warnedFast = false;
+            int d = Math.max(50, Math.round(h.dist / 50f) * 50);
+            String lim = h.limit > 0 ? ", 제한속도 " + h.limit : "";
+            String msg;
+            if (h.school) msg = d + "미터 앞 어린이 보호구역" + lim;
+            else if (h.section && h.secStart && !inSection) msg = d + "미터 앞 구간단속 시작" + lim;
+            else if (h.section && inSection) return; // 구간 안의 카메라는 따로 안 알림
+            else msg = d + "미터 앞 단속카메라" + lim;
+            NavListenerService.log("경고 말함: " + msg);
+            HudActivity.announce(c, msg);
+            return;
+        }
+        // 카메라 200m 안에서 제한속도보다 빠르면 한 번 더
+        if (!warnedFast && h.limit > 0 && h.dist < 200 && kmh > h.limit + 5) {
+            warnedFast = true;
+            HudActivity.announce(c, "속도를 줄이세요");
+        }
+    }
+
     /** 화면용: 최근 3초 안의 경고만 */
     static Hit now() {
         Hit h = current;
