@@ -463,6 +463,11 @@ public final class Alerts {
 
         float[] res = new float[2];
         float kmh = spd * 3.6f;
+        long nowL = System.currentTimeMillis();
+        if (kmh >= 40) lastQuickAt = nowL;
+        // 시속 80 이상 구간인데 6분 넘게 시속 40을 못 넘으면 시내 도로로 나온 것으로 봄 (정체가 아주 길면 일찍 꺼질 수 있음)
+        if (inSection && sectionLimit >= 80 && lastQuickAt > 0 && nowL - lastQuickAt > 6 * 60_000L)
+            endSection("오래 천천히 달림 — 일반 도로");
         boolean fast = onFastRoad(kmh);
         // 이미 잡은 카메라: 지나칠 때까지 유지
         if (lockIdx >= 0 && lockIdx < count) {
@@ -508,6 +513,10 @@ public final class Alerts {
             }
         }
         if (best >= 0) {
+            // 구간단속 중인데 앞에 구간과 상관없는 카메라(어린이보호구역·제한속도가 다른 카메라)가 나오면 이미 구간을 벗어난 것
+            if (inSection && (flags[best] & F_SECTION) == 0
+                    && ((flags[best] & F_SCHOOL) != 0 || (limit[best] > 0 && limit[best] != sectionLimit)))
+                endSection("구간 밖 일반 카메라가 앞에 나옴");
             lockIdx = best;
             lockDist = bestD;
             current = hit(best, bestD);
@@ -518,6 +527,7 @@ public final class Alerts {
 
     /** 빠르게(시속 85 이상) 달린 지 20초 넘으면 고속도로·고가도로 위로 봄 */
     private static long fastSince = 0, fastUntil = 0;
+    private static long lastQuickAt = 0;
 
     private static boolean onFastRoad(float kmh) {
         long now = System.currentTimeMillis();
@@ -557,6 +567,11 @@ public final class Alerts {
         h.limit = limit[i];
         h.dist = Math.round(d / 10f) * 10;
         h.school = (flags[i] & F_SCHOOL) != 0;
+        // 어린이보호구역: 자료에 50으로 적혀 있어도 낮(오전 7시~밤 9시)엔 30으로 안내 (자료엔 주변 도로 제한속도가 적힌 곳이 많음)
+        if (h.school) {
+            int hr = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY);
+            if (hr >= 7 && hr < 21 && (h.limit <= 0 || h.limit > 30)) h.limit = 30;
+        }
         h.section = (flags[i] & F_SECTION) != 0;
         h.secStart = (flags[i] & F_SEC_START) != 0;
         h.secEnd = (flags[i] & F_SEC_END) != 0;
