@@ -574,6 +574,15 @@ public final class Alerts {
     // ───────── 소리로 경고 (티맵이 안내 중이 아닐 때만 — 안내 중엔 티맵이 말함) ─────────
     private static int spokenIdx = -1;
     private static boolean warnedFast = false;
+    private static int[] stages = new int[0];
+    private static int nextStage = 0;
+
+    static int[] stagesFor(float kmh, boolean school) {
+        // 빠르면(시속 80 이상) 500m, 보통(50~80) 300m, 느리면 200m 앞에서 한 번 + 코앞 100m에서 한 번 더
+        if (kmh >= 80) return new int[]{500, 100};
+        if (kmh >= 50) return new int[]{300, 100};
+        return new int[]{200, 100};
+    }
     private static boolean noDataLogged = false;
 
     static void voice(Context c, float kmh) {
@@ -592,18 +601,22 @@ public final class Alerts {
         int idx = lockIdx;
         if (h == null || idx < 0) return;
         if (idx != spokenIdx) {
-            // 속도에 맞춰 미리 알림: 약 15초 전, 200~600m 사이
-            float trigger = Math.max(200f, Math.min(600f, kmh / 3.6f * 15f));
-            if (h.dist > trigger) return;
             spokenIdx = idx;
             warnedFast = false;
-            int d = Math.max(50, Math.round(h.dist / 50f) * 50);
+            nextStage = 0;
+            stages = stagesFor(kmh, h.school);
+        }
+        if (h.section && inSection) return; // 구간 안의 카메라는 따로 안 알림
+        // 달리는 속도에 맞춘 단계별 경고: 빠르면 500m, 보통 300m, 느리면 200m + 100m
+        int say = -1;
+        while (nextStage < stages.length && h.dist <= stages[nextStage] + 20) {
+            say = stages[nextStage];
+            nextStage++;
+        }
+        if (say > 0) {
             String lim = h.limit > 0 ? ", 제한속도 " + h.limit : "";
-            String msg;
-            if (h.school) msg = d + "미터 앞 어린이 보호구역" + lim;
-            else if (h.section && h.secStart && !inSection) msg = d + "미터 앞 구간단속 시작" + lim;
-            else if (h.section && inSection) return; // 구간 안의 카메라는 따로 안 알림
-            else msg = d + "미터 앞 단속카메라" + lim;
+            String what = h.school ? "어린이 보호구역" : (h.section && h.secStart) ? "구간단속 시작" : "단속카메라";
+            String msg = say + "미터 앞 " + what + lim;
             NavListenerService.log("경고 말함: " + msg);
             HudActivity.announce(c, msg);
             return;
