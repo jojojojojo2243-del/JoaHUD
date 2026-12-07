@@ -291,6 +291,19 @@ public class RouteGuide {
         return null;
     }
 
+    /**
+     * 티맵 공식 연동(EDC) 화살표에만 쓰는 추가 번호 (경로 계산용 mapTurn에 넣으면 터널·경유지까지 '회전'으로 잡혀서 따로 둠).
+     * 번호 뜻은 TMAP 경로 안내 turnType 표 기준.
+     */
+    static String mapTurnExtra(int t) {
+        if (t == 73 || t == 74) return "KEEP_RIGHT"; // 첫 번째·두 번째 오른쪽 길
+        if (t == 75 || t == 76) return "KEEP_LEFT";  // 첫 번째·두 번째 왼쪽 길
+        if (t >= 119 && t <= 122) return "STRAIGHT"; // 지하차도·고가도로·터널·교량 진입
+        if (t >= 184 && t <= 189) return "ARRIVE";   // 경유지
+        if (t == 200) return "STRAIGHT";             // 출발
+        return null;
+    }
+
     private static String http(String method, String url, String key, String body) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         c.setRequestMethod(method);

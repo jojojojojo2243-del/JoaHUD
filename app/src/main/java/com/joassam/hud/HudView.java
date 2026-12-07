@@ -72,8 +72,111 @@ public class HudView extends View {
     }
 
     public void setSpeed(float kmh) {
-        speed = kmh;
+        setGpsSpeed(kmh, -1f);
+    }
+
+    // ───────── 2번: 속도 정확하게 (GPS + 티맵 속도 섞기, 튀는 값 거르기) ─────────
+    private float gpsKmh = -1f;
+    private float gpsAcc = -1f;   // GPS 속도 오차(m/s), 모르면 -1
+    private long gpsAt = 0;
+    private long speedAt = 0;
+
+    /** GPS 속도 수신 (accMs: 폰이 알려 주는 속도 오차, 모르면 -1) */
+    public void setGpsSpeed(float kmh, float accMs) {
+        long now = System.currentTimeMillis();
+        advanceOdo(now);
+        gpsKmh = kmh;
+        gpsAcc = accMs;
+        gpsAt = now;
+        updateSpeed(now);
         invalidate();
+    }
+
+    /** 티맵 공식 연동이 지금 살아 있음 (최근 3초 안에 받음) */
+    private boolean edcFresh(long now) {
+        return nav != null && nav.active && "edc".equals(nav.pkg) && now - lastRecv < 3000;
+    }
+
+    private void updateSpeed(long now) {
+        // GPS가 2.5초 안에 왔고 오차가 작으면(시속 ±9km 이내) GPS가 가장 빠르고 정확
+        boolean gpsFresh = gpsAt > 0 && now - gpsAt < 2500;
+        boolean gpsGood = gpsFresh && (gpsAcc < 0 || gpsAcc <= 2.5f);
+        // 터널·지하차도처럼 GPS가 끊기거나 흐려지면 티맵 속도(티맵이 지도에 맞춰 계속 추정)를 씀
+        boolean edcOk = edcFresh(now) && nav.navSpeed > 0;
+        float target;
+        if (gpsGood) target = gpsKmh;
+        else if (edcOk) target = nav.navSpeed;
+        else if (gpsFresh) target = gpsKmh;
+        else return; // 둘 다 없으면 마지막 값 유지
+        if (target < 3f) target = 0f; // 서 있을 때 GPS가 1~2km/h로 떨리는 것 없앰
+        if (speed < 0 || speedAt == 0) {
+            speed = target;
+        } else {
+            // 차는 1초에 시속 15km보다 빨리 붙거나 40km보다 빨리 줄 수 없음 → 그보다 큰 변화는 GPS 튐
+            float dt = Math.min(Math.max((now - speedAt) / 1000f, 0.1f), 2f);
+            float step = Math.max(Math.min(target - speed, 15f * dt), -40f * dt);
+            float next = speed + step;
+            // 살짝 부드럽게 (숫자가 1~2씩 계속 흔들리지 않게)
+            speed = Math.abs(target - next) < 0.5f ? next : speed + (next - speed) * 0.7f;
+            if (target == 0f && speed < 3f) speed = 0f;
+        }
+        speedAt = now;
+    }
+
+    // ───────── 1번: 회전까지 거리 — 티맵이 1초에 한 번 보내는 사이를 내 속도로 채움 ─────────
+    private int baseDist = 0;     // 마지막으로 받은 회전까지 거리(m)
+    private int baseSdi = 0;      // 마지막으로 받은 단속카메라까지 거리(m)
+    private double odo = 0;       // 내가 달린 거리 누적(m)
+    private double baseOdo = 0;   // 거리를 받은 순간의 누적값
+    private long odoAt = 0;
+    private long baseAt = 0;      // 새 거리를 받은 시각
+    private String lastRaw = "";  // 마지막으로 받은 거리 원문 (같은 값을 1초마다 다시 보내는 것 구별용)
+
+    /** 지금까지 달린 거리 누적 (새 거리를 받은 뒤 6초까지만 — 그보다 오래 안 바뀌면 더 줄이지 않음) */
+    private void advanceOdo(long now) {
+        if (odoAt > 0 && speed > 0 && now - baseAt < 6000) {
+            float dt = Math.min((now - odoAt) / 1000f, 1f);
+            if (dt > 0) odo += speed / 3.6f * dt;
+        }
+        odoAt = now;
+    }
+
+    /** 받은 거리에서 그 뒤로 달린 만큼 뺀 지금 거리 */
+    private int liveMeters(int base) {
+        if (base <= 0) return base;
+        return (int) Math.max(0, Math.round(base - (odo - baseOdo)));
+    }
+
+    /** 티맵과 같은 모양: 1km 이상 "1.2km", 그 아래 10m 단위 */
+    static String fmtDist(int m) {
+        if (m >= 1000) return String.format(Locale.KOREA, "%.1fkm", m / 1000f);
+        return (m / 10 * 10) + "m";
+    }
+
+    /** "300m", "1.2km", "1,200 m" → 미터 (못 읽으면 0) */
+    static int parseMeters(String s) {
+        if (s == null) return 0;
+        java.util.regex.Matcher mt = java.util.regex.Pattern
+                .compile("(\\d+(?:[.,]\\d+)?)\\s*(km|킬로미터|m|미터)", java.util.regex.Pattern.CASE_INSENSITIVE)
+                .matcher(s.trim());
+        if (!mt.find()) return 0;
+        String num = mt.group(1);
+        String unit = mt.group(2).toLowerCase(Locale.ROOT);
+        boolean km = unit.startsWith("k") || unit.startsWith("킬");
+        try {
+            if (km) return Math.round(Float.parseFloat(num.replace(',', '.')) * 1000f);
+            return Math.round(Float.parseFloat(num.replace(",", "")));
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    /** 그리기 직전: 화면에 쓸 거리를 지금 값으로 */
+    private void applyLiveDist(long now) {
+        if (nav == null || !nav.active) return;
+        advanceOdo(now);
+        if (baseDist > 0) nav.dist = fmtDist(liveMeters(baseDist));
+        if (baseSdi > 0) nav.sdiDist = Math.max(1, liveMeters(baseSdi)); // 0이 되면 카메라가 사라지므로 다음 값이 올 때까지 1m로
     }
 
     /** 티맵 화면 조각 수신 */
@@ -84,8 +187,33 @@ public class HudView extends View {
     }
 
     public void setNav(NavData d) {
+        long now = System.currentTimeMillis();
+        advanceOdo(now);
+        int shown = nav != null && baseDist > 0 ? liveMeters(baseDist) : -1;
+        boolean sameTurn = nav != null && nav.active && d.active
+                && String.valueOf(nav.dir).equals(d.dir) && String.valueOf(nav.text).equals(d.text);
+        int got = d.distM > 0 ? d.distM : parseMeters(d.dist);
+        String raw = d.distM + "|" + d.dist + "|" + d.sdiDist;
+        if (sameTurn && raw.equals(lastRaw) && baseDist > 0) {
+            // 알림 방식은 같은 값을 1초마다 다시 보냄 → 새 값이 아니므로 지금까지 줄여 온 거리를 그대로 이어 감
+            nav = d;
+            lastRecv = now;
+            applyLiveDist(now);
+            updateSpeed(now);
+            invalidate();
+            return;
+        }
+        lastRaw = raw;
+        // 같은 회전인데 새 값이 조금(30m 안) 더 멀면 GPS 오차 → 거리가 뒤로 늘어나 보이지 않게 지금 값 유지
+        if (sameTurn && shown >= 0 && got > shown && got - shown < 30) got = shown;
+        baseDist = got;
+        baseSdi = d.sdiDist;
+        baseOdo = odo;
+        baseAt = now;
         nav = d;
-        lastRecv = System.currentTimeMillis();
+        lastRecv = now;
+        if (got > 0) nav.dist = fmtDist(got);
+        updateSpeed(now);
         if (d.icon != null && !d.icon.isEmpty()) {
             if (!d.icon.equals(iconSrc)) {
                 try {
@@ -110,6 +238,7 @@ public class HudView extends View {
         drawMic(c, w, h);
         boolean landscape = w > h;
         long now = System.currentTimeMillis();
+        applyLiveDist(now);
         boolean stale = lastRecv == 0 || now - lastRecv > 6000;
         boolean guiding = nav != null && nav.active && !stale;
 
@@ -379,7 +508,7 @@ public class HudView extends View {
 
         // 오른쪽: 단속·위험 경고 삼각형
         if (guiding && nav.limit > 0 && !Alerts.inSection) drawLimit(c, w - pad - w * 0.08f, sy - sp * 0.35f, w * 0.08f);
-        if (guiding && nav.sdiDist > 0) drawCamera(c, pad + w * 0.10f, sy - sp * 0.35f, w * 0.13f);
+        if (guiding && nav.sdiDist > 0 && !Alerts.inSection) drawCamera(c, pad + w * 0.10f, sy - sp * 0.35f, w * 0.13f);
         String all = (nav != null ? nav.text + " " + nav.sub : "");
         if (guiding && nav.sdiDist <= 0 && nav.limit <= 0 && all.matches(".*(단속|카메라|과속|사고|위험|어린이|보호구역).*")) {
             float tx = w - pad - w * 0.06f, ty = sy - sp * 0.3f, ts = w * 0.13f;
@@ -452,6 +581,7 @@ public class HudView extends View {
     /** 지금 적용되는 제한속도 (티맵 공식 연동 → 공공데이터 순) */
     private int effLimit() {
         if (nav != null && nav.active && nav.limit > 0 && System.currentTimeMillis() - lastRecv < 6000) return nav.limit;
+        if (edcFresh(System.currentTimeMillis())) return 0; // 티맵이 제한속도를 모르는 길: 옆길 카메라 제한속도로 빨갛게 깜빡이지 않게
         Alerts.Hit a = Alerts.now();
         return a != null ? a.limit : 0;
     }
@@ -471,6 +601,9 @@ public class HudView extends View {
         drawSectionAvg(c, w, h, landscape);
         if (!alertsOn || Alerts.inSection) return; // 구간단속 중엔 큰 구간 표지판만
         if (guiding && (nav.limit > 0 || nav.sdiDist > 0)) return;
+        // 3번: 티맵 공식 연동이 살아 있으면 '내 경로 위' 카메라는 티맵이 알려 줌.
+        // 공공데이터는 방향·거리로만 고르므로 옆길·고가 아래 카메라가 섞일 수 있어 이때는 안 씀
+        if (edcFresh(System.currentTimeMillis())) return;
         Alerts.Hit a = Alerts.now();
         if (a == null) return;
         float limX, limY, limR, camX, camY, camS, labX, labY, labS;

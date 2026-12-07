@@ -8,6 +8,7 @@ public class NavData {
 
     public String dir = "NONE";   // LEFT, RIGHT, KEEP_LEFT, KEEP_RIGHT, STRAIGHT, UTURN, ROUND, ARRIVE, NONE
     public String dist = "";      // "300m", "1.2km"
+    public int distM = 0;         // 회전까지 거리(m) 숫자 — 티맵 공식 연동처럼 정확한 값이 있을 때만, 없으면 0
     public String text = "";      // 안내 문구 1줄
     public String sub = "";       // 보조 문구 (도로명 등)
     public String pkg = "";
@@ -30,6 +31,7 @@ public class NavData {
             JSONObject o = new JSONObject();
             o.put("dir", dir);
             o.put("dist", dist);
+            o.put("distM", distM);
             o.put("text", text);
             o.put("sub", sub);
             o.put("pkg", pkg);
@@ -56,6 +58,7 @@ public class NavData {
             JSONObject o = new JSONObject(s);
             d.dir = o.optString("dir", "NONE");
             d.dist = o.optString("dist", "");
+            d.distM = o.optInt("distM", 0);
             d.text = o.optString("text", "");
             d.sub = o.optString("sub", "");
             d.pkg = o.optString("pkg", "");

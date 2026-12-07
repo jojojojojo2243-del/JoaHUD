@@ -154,13 +154,14 @@ object TmapEdc {
             d.active = false
             return d
         }
-        d.dir = RouteGuide.mapTurn(int(first, "nTBTTurnType")) ?: "STRAIGHT"
-        d.dist = fmt(int(first, "nTBTDist"))
         d.text = str(first, "szTBTMainText").ifEmpty { str(first, "szCrossName") }
+        d.dir = turn(int(first, "nTBTTurnType"), d.text)
+        d.distM = int(first, "nTBTDist")
+        d.dist = fmt(d.distM)
         d.sub = str(m, "destinationName")
         val nt = int(second, "nTBTTurnType")
         if (nt > 0) {
-            d.nextDir = RouteGuide.mapTurn(nt) ?: "STRAIGHT"
+            d.nextDir = turn(nt, str(second, "szTBTMainText"))
             d.nextDist = int(second, "nTBTDist")
         }
         d.limit = int(m, "limitSpeed")
@@ -174,6 +175,24 @@ object TmapEdc {
         d.remainTime = int(m, "nGoPosTime").takeIf { it > 0 } ?: int(m, "remainTimeToDestinationInSec")
         d.navSpeed = int(m, "speedInKmPerHour")
         return d
+    }
+
+    /** 한 번 기록한 모르는 회전 번호 (같은 번호를 계속 기록하지 않게) */
+    private val unknownLogged = HashSet<Int>()
+
+    /**
+     * 회전 번호 → 화살표. 표에 없는 번호는 예전처럼 무조건 '직진'으로 그리지 않고
+     * ① 안내 문구("우회전", "왼쪽 방향" 등)에서 방향을 찾고 ② 그래도 모르면 화살표 없이(NONE) 글자만 보여 줌.
+     * 모르는 번호는 "받은 알림 기록"에 남겨서 나중에 표를 채움.
+     */
+    private fun turn(t: Int, text: String): String {
+        RouteGuide.mapTurn(t)?.let { return it }
+        RouteGuide.mapTurnExtra(t)?.let { return it }
+        val fromText = if (text.isNotBlank()) NavParser.detectDir(text) else "NONE"
+        if (t > 0 && unknownLogged.add(t)) {
+            NavListenerService.log("모르는 티맵 회전 번호 $t (문구: \"$text\" → ${if (fromText == "NONE") "화살표 없음" else fromText})")
+        }
+        return fromText
     }
 
     private fun fmt(m: Int): String = when {

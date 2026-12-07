@@ -70,7 +70,8 @@ public class HudActivity extends Activity {
         public void onLocationChanged(Location loc) {
             lastKmh = loc.hasSpeed() ? loc.getSpeed() * 3.6f : 0f;
             lastKmhAt = System.currentTimeMillis();
-            hud.setSpeed(loc.hasSpeed() ? loc.getSpeed() * 3.6f : 0f);
+            float acc = Build.VERSION.SDK_INT >= 26 && loc.hasSpeedAccuracy() ? loc.getSpeedAccuracyMetersPerSecond() : -1f;
+            hud.setGpsSpeed(loc.hasSpeed() ? loc.getSpeed() * 3.6f : 0f, acc);
             RouteGuide.onLocation(loc);
             try {
                 Alerts.onLocation(HudActivity.this, loc);
