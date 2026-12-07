@@ -287,12 +287,40 @@ public class HudActivity extends Activity {
     private android.speech.tts.TextToSpeech tts;
     private boolean ttsReady = false;
 
+    /** 낮인지: 오전 7시부터 해 질 무렵까지 (달마다 해 지는 시각을 대략 반영) */
+    static boolean isDay() {
+        java.util.Calendar c = java.util.Calendar.getInstance();
+        int m = c.get(java.util.Calendar.MONTH) + 1;
+        float h = c.get(java.util.Calendar.HOUR_OF_DAY) + c.get(java.util.Calendar.MINUTE) / 60f;
+        float[] sunset = {0, 17.6f, 18.2f, 18.7f, 19.2f, 19.6f, 19.9f, 19.9f, 19.4f, 18.8f, 18.1f, 17.5f, 17.3f};
+        return h >= 7f && h < sunset[m];
+    }
+
+    /** "소리 2단계", "밝기 삼단계" → 2, 3 (없으면 0) */
+    private static int stepNum(String s, String... keys) {
+        if (!has(s, keys)) return 0;
+        if (has(s, "1단계", "일단계", "1단")) return 1;
+        if (has(s, "2단계", "이단계", "2단")) return 2;
+        if (has(s, "3단계", "삼단계", "3단")) return 3;
+        return 0;
+    }
+
+    /** 지금 미디어 볼륨이 몇 단계에 가까운지 */
+    private static int volStep(android.media.AudioManager am) {
+        int max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC);
+        float r = max <= 0 ? 0.6f : am.getStreamVolume(android.media.AudioManager.STREAM_MUSIC) / (float) max;
+        return r < 0.475f ? 1 : r < 0.725f ? 2 : 3;
+    }
+
     /** 밝기: 폰 자동 / 음성으로 정한 값 / 폰이 뜨거우면 낮춤 */
     private void applyBrightness() {
         android.content.SharedPreferences sp = getSharedPreferences("hud", MODE_PRIVATE);
-        float b = sp.getBoolean("auto_bright", true) ? -1f : sp.getFloat("bright_level", 1f);
+        boolean auto = sp.getBoolean("auto_bright", true);
+        // 자동: 낮엔 최대로 (햇빛에 앞유리 반사가 잘 보이게), 밤엔 폰 자동 밝기
+        float b = auto ? (isDay() ? 1f : -1f) : sp.getFloat("bright_level", 1f);
         int heat = Thermal.level(this);
-        float cap = heat >= 2 ? 0.45f : heat == 1 ? 0.7f : 1f;
+        // 아주 뜨거울 때만 조금 낮춤 (낮 최대 밝기는 약간 뜨거워도 유지)
+        float cap = heat >= 2 ? 0.6f : heat == 1 && !(auto && isDay()) ? 0.8f : 1f;
         if (b < 0 && heat > 0) b = cap;           // 자동 밝기여도 뜨거우면 낮춤
         else if (b > cap) b = cap;
         WindowManager.LayoutParams lp = getWindow().getAttributes();
@@ -370,7 +398,7 @@ public class HudActivity extends Activity {
     static boolean looksLikeCommand(String said) {
         String s = said.replace(" ", "");
         return colorByName(s) >= 0 || has(s, "뒤집", "가로", "세로", "반전", "밝게", "어둡게", "크게", "작게", "소리", "볼륨",
-                "경로", "안내", "티맵", "HUD", "허드", "다시시작", "구간", "몇시", "속도", "도움말", "경고", "주차번호", "블루투스", "블투", "정리");
+                "경로", "안내", "티맵", "HUD", "허드", "다시시작", "구간", "몇시", "속도", "도움말", "경고", "주차번호", "블루투스", "블투", "정리", "밝기", "틀렸");
     }
 
     /** 목적지 화면 등 다른 화면에서 들은 말도 HUD 명령이면 처리 */
@@ -388,6 +416,11 @@ public class HudActivity extends Activity {
             return;
         }
         openWith(c, "say", msg);
+    }
+
+    /** 경고 말하기 (삐 소리 없이 말로만) */
+    static void alert(android.content.Context c, String msg, int level) {
+        announce(c, msg);
     }
 
     private void say(String msg) {
@@ -452,32 +485,33 @@ public class HudActivity extends Activity {
             return "화면 정리할게요";
         }
         if (has(s, "도움말", "뭐할수", "명령어", "사용법", "뭐라고말", "할수있는")) {
-            return "말할 수 있는 명령은, 뒤집어, 가로로, 흰색으로, 크게, 밝게, 어둡게, 소리 크게, 경로 다시, 목적지 바꿔, "
+            return "말할 수 있는 명령은, 뒤집어, 가로로, 흰색으로, 크게, 밝게, 어둡게, 밝기 1단계부터 3단계, 소리 크게, 소리 작게, 소리 1단계부터 3단계, 틀렸어, 경로 다시, 목적지 바꿔, "
                     + "안내 종료, 티맵 꺼, HUD 꺼, 다시 시작, 구간 끝, 몇 시야, 지금 속도, 경고 꺼, 경고 켜, 블루투스 켜, 블루투스 꺼, 정리해 예요. "
                     + "명령 뒤 20초 동안은 부르는 말 없이 바로 말해도 돼요"
                     + (Brain.enabled(this) ? ". 그 밖의 말은 AI가 알아들어요" : "");
         }
-        if (has(s, "소리크게", "볼륨올", "볼륨크게", "소리키워", "크게말", "안내크게")) {
-            am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_RAISE, 0);
-            am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_RAISE, 0);
-            return "소리를 키웠어요";
+        // 소리: 1·2·3단계 (1 = 작게 35%, 2 = 보통 60%, 3 = 크게 85%). 줄여도 아예 꺼지지 않고, 키워도 너무 커지지 않게
+        int volDirect = stepNum(s, "소리", "볼륨");
+        if (volDirect > 0 || has(s, "소리크게", "볼륨올", "볼륨크게", "소리키워", "크게말", "안내크게", "소리올려")
+                || has(s, "소리작게", "볼륨내", "볼륨작게", "소리줄여", "작게말", "안내작게", "조용히", "소리낮")) {
+            int cur = volStep(am);
+            int lv = volDirect > 0 ? volDirect
+                    : has(s, "작게", "줄여", "내려", "조용", "낮") ? Math.max(1, cur - 1) : Math.min(3, cur + 1);
+            int max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC);
+            float[] pct = {0f, 0.35f, 0.6f, 0.85f};
+            am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, Math.max(1, Math.round(max * pct[lv])), 0);
+            prefs.edit().putInt("vol_step", lv).apply();
+            return "소리 " + lv + "단계" + (lv == 1 && cur == 1 && volDirect == 0 ? ", 가장 작은 단계예요" : lv == 3 && cur == 3 && volDirect == 0 ? ", 가장 큰 단계예요" : "");
         }
-        if (has(s, "소리작게", "볼륨내", "볼륨작게", "소리줄여", "작게말", "안내작게", "조용히")) {
-            am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_LOWER, 0);
-            am.adjustStreamVolume(android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.ADJUST_LOWER, 0);
-            return "소리를 줄였어요";
-        }
-        if (has(s, "밝게", "밝기올", "환하게", "더밝")) {
-            float b = Math.min(1f, prefs.getFloat("bright_level", 0.7f) + 0.2f);
-            prefs.edit().putBoolean("auto_bright", false).putFloat("bright_level", b).apply();
+        // 밝기: 1·2·3단계 (1 = 어둡게 35%, 2 = 중간 65%, 3 = 최대). "자동 밝기"로 되돌리면 낮엔 최대, 밤엔 폰 자동
+        int brDirect = stepNum(s, "밝기", "화면");
+        if (brDirect > 0 || has(s, "밝게", "밝기올", "환하게", "더밝") || has(s, "어둡게", "밝기내", "밝기줄", "덜밝", "눈부")) {
+            int cur = prefs.getBoolean("auto_bright", true) ? (isDay() ? 3 : 2) : prefs.getInt("bright_step", 3);
+            int lv = brDirect > 0 ? brDirect : has(s, "어둡", "내려", "줄", "덜밝", "눈부") ? Math.max(1, cur - 1) : Math.min(3, cur + 1);
+            float[] val = {0f, 0.35f, 0.65f, 1f};
+            prefs.edit().putBoolean("auto_bright", false).putInt("bright_step", lv).putFloat("bright_level", val[lv]).apply();
             applyBrightness();
-            return "밝게 했어요";
-        }
-        if (has(s, "어둡게", "밝기내", "밝기줄", "덜밝", "눈부")) {
-            float b = Math.max(0.15f, prefs.getFloat("bright_level", 1f) - 0.2f);
-            prefs.edit().putBoolean("auto_bright", false).putFloat("bright_level", b).apply();
-            applyBrightness();
-            return "어둡게 했어요";
+            return "밝기 " + lv + "단계";
         }
         if (has(s, "자동밝기", "밝기자동")) {
             prefs.edit().putBoolean("auto_bright", true).apply();
@@ -564,6 +598,11 @@ public class HudActivity extends Activity {
 
     private boolean voiceCommand0(String said) {
         String s0 = said.replace(" ", "").replace(".", "").replace("요", "").toUpperCase(java.util.Locale.ROOT);
+        if (s0.length() <= 10 && s0.matches(".*(틀렸|틀린|잘못알려|잘못잡|오경고|카메라없|여기없).*")) {
+            Alerts.report();
+            say("기록했어요. 나중에 기록 화면을 보내 주세요");
+            return true;
+        }
         String s = s0;
         String cmd = voiceCommandMore(s);
         if (cmd == null) {

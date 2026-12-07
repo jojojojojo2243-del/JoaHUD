@@ -59,6 +59,8 @@ public final class Alerts {
         boolean school; // 어린이보호구역
         boolean section;// 구간단속
         boolean secStart, secEnd; // 구간단속 시점 / 종점
+        int conf = 100; // 내 길 위 카메라일 확실도(%)
+        String why = ""; // 확실도를 깎은 이유 (기록용)
         long time;
     }
 
@@ -429,6 +431,12 @@ public final class Alerts {
         }
         double la = loc.getLatitude(), lo = loc.getLongitude();
         float spd = loc.hasSpeed() ? loc.getSpeed() : 0;
+        accNow = loc.hasAccuracy() ? loc.getAccuracy() : 10f;
+        if (hasLast && lockIdx >= 0) {
+            float[] tr = new float[1];
+            Location.distanceBetween(lastLat, lastLon, la, lo, tr);
+            if (tr[0] < 200) traveled += tr[0];
+        }
         if (loc.hasBearing() && spd > 2.5f) {
             heading = loc.getBearing();
         } else if (hasLast) {
@@ -487,7 +495,9 @@ public final class Alerts {
                 lockIdx = -1; // 지나침
             } else {
                 lockDist = Math.min(lockDist, d);
-                current = hit(lockIdx, d);
+                Hit hh = hit(lockIdx, d);
+                rate(hh, d, res[1], accNow);
+                current = hh;
                 return;
             }
         }
@@ -519,7 +529,12 @@ public final class Alerts {
                 endSection("구간 밖 일반 카메라가 앞에 나옴");
             lockIdx = best;
             lockDist = bestD;
-            current = hit(best, bestD);
+            lockStartD = bestD;
+            traveled = 0;
+            Location.distanceBetween(la, lo, lat[best], lon[best], res);
+            Hit hh = hit(best, bestD);
+            rate(hh, bestD, res[1], accNow);
+            current = hh;
         } else {
             current = null;
         }
@@ -586,6 +601,55 @@ public final class Alerts {
         return d > 180 ? 360 - d : d;
     }
 
+    // ───────── 확실도: 내 길 위의 카메라인지 옆길 카메라인지 ─────────
+    private static float accNow = 10f, lockStartD = 0, traveled = 0;
+
+    /**
+     * 확실도(%) 매기기. 70 이상 = 3단계(확실, 소리로 경고), 40~69 = 2단계(옆길일 수도, 짧게 한 번),
+     * 40 미만 = 1단계(옆길로 보고 말하지 않음, 기록만)
+     */
+    private static void rate(Hit h, float d, float bearing, float acc) {
+        int c = 100;
+        StringBuilder w = new StringBuilder();
+        float delta = bearing - heading;
+        while (delta > 180) delta -= 360;
+        while (delta < -180) delta += 360;
+        float sideM = (float) (d * Math.sin(Math.toRadians(Math.max(-90, Math.min(90, delta))))); // + 오른쪽, - 왼쪽
+        float lim = sideLimit(d);
+        int pen = Math.round(Math.abs(sideM) / lim * 40f);
+        if (pen > 5) { c -= pen; w.append("옆으로 ").append(Math.round(Math.abs(sideM))).append("m "); }
+        // 카메라는 보통 내 차선 오른쪽이나 머리 위. 왼쪽으로 12m 넘게 떨어져 있으면 반대편·왼쪽 길일 가능성
+        if (sideM < -12 && d < 400) { c -= 25; w.append("왼쪽 "); }
+        // 다가가는 속도: 같은 길이면 내가 간 만큼 카메라가 가까워짐. 덜 가까워지면 비스듬한 옆길
+        if (traveled > 60) {
+            float ratio = (lockStartD - d) / traveled;
+            if (ratio < 0.8f) { c -= Math.round((0.8f - ratio) * 100); w.append("덜 가까워짐(").append(Math.round(ratio * 100)).append("%) "); }
+        }
+        if (acc > 25) { c -= 20; w.append("GPS 부정확(").append(Math.round(acc)).append("m) "); }
+        h.conf = Math.max(0, Math.min(100, c));
+        h.why = w.toString().trim();
+    }
+
+    /** 음성 "틀렸어": 지금 상황을 기록 (위치·방향·속도·잡은 카메라·확실도) */
+    static String report() {
+        Hit h = current;
+        StringBuilder b = new StringBuilder("틀렸어 기록: ");
+        b.append(String.format(java.util.Locale.ROOT, "위치 %.5f,%.5f 방향 %.0f° GPS±%.0fm", lastLat, lastLon, heading, accNow));
+        if (h != null && lockIdx >= 0 && lockIdx < count) {
+            b.append(String.format(java.util.Locale.ROOT, " | 카메라 %.5f,%.5f 거리 %dm 제한 %d 확실도 %d%%",
+                    lat[lockIdx], lon[lockIdx], h.dist, h.limit, h.conf));
+            if (h.school) b.append(" 어린이");
+            if (h.section) b.append(" 구간");
+            if (!h.why.isEmpty()) b.append(" (").append(h.why).append(")");
+        } else b.append(" | 잡은 카메라 없음");
+        if (inSection) b.append(" | 구간단속 중 제한 ").append(sectionLimit);
+        if (lastSpoken != null) b.append(" | 마지막 경고: ").append(lastSpoken);
+        NavListenerService.log(b.toString());
+        return b.toString();
+    }
+
+    private static volatile String lastSpoken = null;
+
     // ───────── 소리로 경고 (티맵이 안내 중이 아닐 때만 — 안내 중엔 티맵이 말함) ─────────
     private static int spokenIdx = -1;
     private static boolean warnedFast = false;
@@ -631,15 +695,32 @@ public final class Alerts {
         if (say > 0) {
             String lim = h.limit > 0 ? ", 제한속도 " + h.limit : "";
             String what = h.school ? "어린이 보호구역" : (h.section && h.secStart) ? "구간단속 시작" : "단속카메라";
-            String msg = say + "미터 앞 " + what + lim;
-            NavListenerService.log("경고 말함: " + msg);
-            HudActivity.announce(c, msg);
+            boolean near = say <= 100;
+            if (h.conf < 40) { // 1단계: 옆길 카메라로 봄 → 말 안 함
+                NavListenerService.log("옆길 카메라로 보고 안 알림 (확실도 " + h.conf + "%, " + h.why + ")");
+                return;
+            }
+            String msg;
+            int beeps;
+            if (h.conf < 70) { // 2단계: 옆길일 수도 → 첫 경고만 짧게, 100m 앞은 생략
+                if (near && nextStage > 1) return;
+                msg = "근처 " + what + ", 옆길일 수 있어요";
+                beeps = 1;
+            } else { // 3단계: 확실
+                msg = say + "미터 앞 " + what + lim;
+                beeps = near ? 2 : 1;
+            }
+            lastSpoken = msg + " (확실도 " + h.conf + "%)";
+            NavListenerService.log("경고 말함: " + lastSpoken + (h.why.isEmpty() ? "" : " — " + h.why));
+            HudActivity.alert(c, msg, beeps);
             return;
         }
-        // 카메라 200m 안에서 제한속도보다 빠르면 한 번 더
-        if (!warnedFast && h.limit > 0 && h.dist < 200 && kmh > h.limit + 5) {
+        // 카메라 200m 안에서 제한속도보다 빠르면: 삐삐삐 + "속도를 줄이세요"
+        if (!warnedFast && h.conf >= 70 && h.limit > 0 && h.dist < 200 && kmh > h.limit + 5) {
             warnedFast = true;
-            HudActivity.announce(c, "속도를 줄이세요");
+            lastSpoken = "속도를 줄이세요 (" + Math.round(kmh) + "/" + h.limit + ")";
+            NavListenerService.log("경고 말함: " + lastSpoken);
+            HudActivity.alert(c, "속도를 줄이세요", 3);
         }
     }
 
