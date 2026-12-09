@@ -109,6 +109,7 @@ public class HudActivity extends Activity {
         if (pendSay != null) new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
             if (!isFinishing()) say(pendSay);
         }, 1200);
+        if (getIntent() != null && getIntent().getBooleanExtra("ask_dest", false)) askDestSoon(this);
         final String pendVoice = getIntent() != null ? getIntent().getStringExtra("voice") : null;
         final String pendBrain = getIntent() != null ? getIntent().getStringExtra("brain") : null;
         if (pendVoice != null || pendBrain != null) {
@@ -416,6 +417,33 @@ public class HudActivity extends Activity {
             return;
         }
         openWith(c, "say", msg);
+    }
+
+    /**
+     * 시동 직후: HUD가 뜬 뒤 말로 "어디로 갈까요?" (아까 가던 곳이 있으면 "계속 갈까요?").
+     * 듣기 기능이 켜질 시간을 주고 묻고, 끝까지 듣기 기능이 안 켜지면 예전처럼 목적지 화면으로 물음
+     */
+    static void askDestSoon(android.content.Context c) {
+        final android.content.Context app = c.getApplicationContext();
+        final android.os.Handler hd = new android.os.Handler(android.os.Looper.getMainLooper());
+        final int[] tries = {0};
+        hd.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                if (NavListenerService.tmapGuiding()) {
+                    NavListenerService.log("티맵이 이미 길안내 중 → 목적지 안 물음");
+                    return;
+                }
+                android.content.SharedPreferences sp = app.getSharedPreferences("hud", MODE_PRIVATE);
+                String rn = DestActivity.hasResume(app) ? sp.getString("resume_name", "") : "";
+                if (WakeWord.askDest(rn)) return;
+                if (++tries[0] < 4) { hd.postDelayed(this, 1500); return; } // 듣기 기능이 아직 안 켜짐 → 조금 더 기다림
+                NavListenerService.log("듣기 기능이 안 켜져서 목적지 화면으로 물음");
+                android.content.Intent i = new android.content.Intent(app, DestActivity.class).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (!rn.isEmpty()) i.putExtra("resume", true);
+                try { app.startActivity(i); } catch (Exception ignored) { }
+            }
+        }, 2500);
     }
 
     /** 경고 말하기 (삐 소리 없이 말로만) */

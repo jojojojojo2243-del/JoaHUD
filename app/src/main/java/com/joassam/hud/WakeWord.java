@@ -82,6 +82,9 @@ final class WakeWord {
         f.delete();
     }
 
+    /** 지금 듣고 있는 WakeWord (HUD 화면 것이든 백그라운드 서비스 것이든) */
+    static volatile WakeWord active = null;
+
     void start() {
         cleanOldModel();
         initTts();
@@ -97,6 +100,7 @@ final class WakeWord {
         }
         restoreMusic(act);
         on = true;
+        active = this;
         alive();
         stallH.removeCallbacks(stallCheck);
         stallH.postDelayed(stallCheck, 30_000L);
@@ -107,6 +111,7 @@ final class WakeWord {
     }
 
     void stop() {
+        if (active == this) active = null;
         on = false;
         stallH.removeCallbacks(stallCheck);
         try {
@@ -600,6 +605,86 @@ final class WakeWord {
         again(500);
     }
 
+    // ───────── 시동 직후 HUD에서 말로 목적지 묻기 ─────────
+    static volatile long destAskUntil = 0;
+    private String destResume = null;
+
+    /** 듣는 중인 곳에 "어디로 갈까요?"를 맡김. 듣기 기능이 없거나 너무 뜨거워 쉬는 중이면 false */
+    static boolean askDest(String resumeName) {
+        WakeWord w = active;
+        if (w == null || !w.on || w.hot) return false;
+        w.h.post(() -> w.doAskDest(resumeName));
+        return true;
+    }
+
+    private void doAskDest(String rn) {
+        destResume = rn == null || rn.trim().isEmpty() ? null : rn.trim();
+        String q = destResume != null ? "아까 가던 " + destResume + ", 계속 갈까요?" : "어디로 갈까요?";
+        long now = System.currentTimeMillis();
+        destAskUntil = now + 16_000L; // 묻는 말 약 3초 + 대답 기다림 약 13초 ("하이 조아" 없이 바로 대답)
+        askedUntil = 0;
+        followUntil = Math.max(followUntil, destAskUntil);
+        NavListenerService.log("HUD에서 목적지 물음: " + q);
+        speak(q);
+        again(800);
+        h.postDelayed(() -> {
+            if (destAskUntil > 0 && System.currentTimeMillis() >= destAskUntil) {
+                destAskUntil = 0;
+                NavListenerService.log("목적지 대답 없음 → HUD 그대로");
+            }
+        }, 16_500L);
+    }
+
+    /** 목적지 물음에 대한 대답 처리 */
+    private void destAnswer(String said) {
+        String t = said.replace(" ", "").replaceAll("[.,!?~]", "");
+        boolean none = t.length() <= 8 && t.matches(".*(없어|없다|없음|그냥|괜찮|안가|됐어|필요없|아무데도|HUD|허드).*");
+        if (destResume != null) {
+            String rn = destResume;
+            destResume = null;
+            int a = DestActivity.resumeAnswer(said, rn);
+            if (a == 1) { // 이어서 감 → 목적지 화면이 아까 경로로 바로 안내
+                NavListenerService.log("가던 곳 '" + rn + "' 이어서 → 안내 시작");
+                Intent di = new Intent(act, DestActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        .putExtra("resume", true).putExtra("answer", said);
+                stopRec();
+                act.startActivity(di);
+                again(3000);
+                return;
+            }
+            DestActivity.clearResume(act);
+            if (a == 2) { // "아니", "다른 데" → 다시 물음
+                doAskDest(null);
+                return;
+            }
+            if (none || t.matches("(아니|아니요|아뇨)?(없어|그냥|괜찮아|됐어)")) {
+                NavListenerService.log("가던 곳 안 감, 목적지 없음 → HUD 그대로");
+                speak("네, 알겠어요");
+                again(1500);
+                return;
+            }
+            String other = DestActivity.resumeStrip(said);
+            NavListenerService.log("가던 곳 대신 '" + other + "' 로");
+            goDest(other.isEmpty() ? said : other);
+            return;
+        }
+        if (none) {
+            NavListenerService.log("목적지 없음 → HUD 그대로");
+            speak("네, 알겠어요");
+            again(1500);
+            return;
+        }
+        NavListenerService.log("목적지 대답: \"" + said + "\"");
+        goDest(said);
+    }
+
+    private void stopRec() {
+        if (sr != null) {
+            try { sr.cancel(); sr.destroy(); } catch (Exception ignored) { }
+            sr = null;
+        }
+    }
+
     /** 목적지로 길안내 (이때만 목적지 화면을 띄움) */
     private void goDest(String said) {
         if (sr != null) {
@@ -628,6 +713,19 @@ final class WakeWord {
     private boolean check(List<String> heard) {
         SharedPreferences p = act.getSharedPreferences("hud", Activity.MODE_PRIVATE);
         String w = word(p).replace(" ", "");
+        // ⓪ 시동 직후 "어디로 갈까요?"에 대한 대답 ("하이 조아" 없이, 붙여서 말해도 됨)
+        if (System.currentTimeMillis() < destAskUntil && !heard.isEmpty()) {
+            String s0 = heard.get(0).trim();
+            String r = after(s0.replace(" ", ""), w);
+            if (r == null) for (String a : JOA_ALIAS) { r = after(s0.replace(" ", ""), a); if (r != null) break; }
+            if (r != null) s0 = r; // "하이 조아 세종 CGV" → "세종CGV"
+            if (s0.replaceAll("[\\s.,!?~]", "").length() >= 1) {
+                destAskUntil = 0;
+                followUntil = 0;
+                destAnswer(s0);
+                return true;
+            }
+        }
         // ① 이어서 대화하는 중: 부르는 말 없이 바로 명령·질문
         if (System.currentTimeMillis() < followUntil && !heard.isEmpty()) {
             String s0 = heard.get(0).trim();

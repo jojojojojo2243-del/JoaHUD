@@ -192,6 +192,13 @@ public class DestActivity extends Activity {
             String rn = p.getString("resume_name", "");
             if (rn.isEmpty()) resumeMode = false;
             else {
+                String ans = getIntent().getStringExtra("answer");
+                if (ans != null && !ans.trim().isEmpty()) { // HUD에서 이미 물어서 대답을 받아 옴 → 다시 묻지 않음
+                    List<String> l = new ArrayList<>();
+                    l.add(ans);
+                    handler.postDelayed(() -> heard(l), 400);
+                    return;
+                }
                 handler.postDelayed(() -> ask("아까 가던 " + ro(rn) + " 계속 갈까요?"), 800);
                 return;
             }
