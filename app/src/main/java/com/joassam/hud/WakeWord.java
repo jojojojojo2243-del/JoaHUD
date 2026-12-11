@@ -229,6 +229,12 @@ final class WakeWord {
         }
     };
 
+    /** 경고음을 내기 직전: 듣기 기능이 '띵' 막으려 미디어를 꺼 둔 상태면 바로 켬 */
+    static void unmuteNow(android.content.Context c) {
+        WakeWord w = active;
+        if (w != null) w.h.post(() -> w.musicMute(false));
+    }
+
     private void musicMute(boolean mute) {
         if (mute == musicMuted) return;
         try {

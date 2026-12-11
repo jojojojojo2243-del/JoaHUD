@@ -458,8 +458,27 @@ public class HudActivity extends Activity {
 
     /** 경고 말하기 (삐 소리 없이 말로만) */
     static void alert(android.content.Context c, String msg, int level) {
-        announce(c, msg);
+        if (level < 3) { announce(c, msg); return; }
+        // 과속: 삐삐삐 경고음 다음에 말 (조조 요청)
+        HudActivity h = current != null ? current.get() : null;
+        if (h == null || h.isFinishing()) { announce(c, msg); return; }
+        h.runOnUiThread(() -> {
+            WakeWord.spoke(msg + "          "); // 듣기 기능이 미디어 소리를 꺼 둔 경우 켜 두게 미리 알림
+            WakeWord.unmuteNow(h);
+            android.os.Handler hd = new android.os.Handler(android.os.Looper.getMainLooper());
+            for (int k = 0; k < 3; k++) {
+                hd.postDelayed(() -> {
+                    try {
+                        if (h.tone == null) h.tone = new android.media.ToneGenerator(android.media.AudioManager.STREAM_MUSIC, 90);
+                        h.tone.startTone(android.media.ToneGenerator.TONE_PROP_BEEP, 140);
+                    } catch (Exception ignored) { }
+                }, 200L + k * 220L);
+            }
+            hd.postDelayed(() -> h.say(msg), 200L + 3 * 220L + 150L);
+        });
     }
+
+    private android.media.ToneGenerator tone;
 
     private void say(String msg) {
         // 음성 명령 결과는 소리로만 (앞유리에 글자 안 띄움)

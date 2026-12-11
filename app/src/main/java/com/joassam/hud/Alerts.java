@@ -653,6 +653,7 @@ public final class Alerts {
     // ───────── 소리로 경고 (티맵이 안내 중이 아닐 때만 — 안내 중엔 티맵이 말함) ─────────
     private static int spokenIdx = -1;
     private static boolean warnedFast = false;
+    private static long lastSectionWarn = 0;
     private static int[] stages = new int[0];
     private static int nextStage = 0;
 
@@ -676,6 +677,15 @@ public final class Alerts {
         }
         if (!c.getSharedPreferences("hud", Context.MODE_PRIVATE).getBoolean("voice_alerts", true)) return;
         if (NavListenerService.tmapGuiding()) return; // 티맵 안내 중 → 티맵 소리만
+        // 구간단속 중 제한속도를 넘으면: 삐삐삐 + 말 (1분에 한 번)
+        long nowV = System.currentTimeMillis();
+        if (inSection && sectionLimit > 0 && kmh > sectionLimit + 3 && nowV - lastSectionWarn > 60_000L) {
+            lastSectionWarn = nowV;
+            lastSpoken = "구간단속 과속 (" + Math.round(kmh) + "/" + sectionLimit + ", 평균 " + sectionAvg() + ")";
+            NavListenerService.log("경고 말함: " + lastSpoken);
+            HudActivity.alert(c, "구간단속 중이에요. 제한속도 " + sectionLimit + ", 지금 평균 " + sectionAvg(), 3);
+            return;
+        }
         Hit h = current;
         int idx = lockIdx;
         if (h == null || idx < 0) return;
