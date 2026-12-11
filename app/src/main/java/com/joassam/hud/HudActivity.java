@@ -513,18 +513,22 @@ public class HudActivity extends Activity {
             return "화면 정리할게요";
         }
         if (has(s, "도움말", "뭐할수", "명령어", "사용법", "뭐라고말", "할수있는")) {
-            return "말할 수 있는 명령은, 뒤집어, 가로로, 흰색으로, 크게, 밝게, 어둡게, 밝기 1단계부터 3단계, 소리 크게, 소리 작게, 소리 1단계부터 3단계, 틀렸어, 경로 다시, 목적지 바꿔, "
+            return "말할 수 있는 명령은, 뒤집어, 가로로, 흰색으로, 글씨 크게, 글씨 작게, 밝게, 어둡게, 밝기 1단계부터 3단계, 소리 크게, 소리 작게, 소리 1단계부터 3단계, 틀렸어, 경로 다시, 목적지 바꿔, "
                     + "안내 종료, 티맵 꺼, HUD 꺼, 다시 시작, 구간 끝, 몇 시야, 지금 속도, 경고 꺼, 경고 켜, 블루투스 켜, 블루투스 꺼, 정리해 예요. "
                     + "명령 뒤 20초 동안은 부르는 말 없이 바로 말해도 돼요"
                     + (Brain.enabled(this) ? ". 그 밖의 말은 AI가 알아들어요" : "");
         }
+        // ── 소리·밝기·속도 글씨 구별: "무엇을"(소리/밝기/글씨) + "어떻게"(크게/작게)를 같이 봄 ──
+        // (예전: "볼륨 키워", "밝기 키워"처럼 말하면 '키워'만 보고 속도 글씨를 키웠음)
+        boolean up = has(s, "크게", "키워", "키우", "올려", "올리", "높여", "높이", "세게", "더크");
+        boolean down = has(s, "작게", "줄여", "줄이", "내려", "내리", "낮춰", "낮추", "약하게", "조용");
+        boolean volSub = has(s, "소리", "볼륨", "음량", "목소리", "말소리", "안내음", "크게말", "작게말", "조용히");
+        boolean brSub = has(s, "밝기", "밝게", "어둡", "환하게", "눈부", "덜밝", "더밝", "화면밝");
         // 소리: 1·2·3단계 (1 = 작게 35%, 2 = 보통 60%, 3 = 크게 85%). 줄여도 아예 꺼지지 않고, 키워도 너무 커지지 않게
-        int volDirect = stepNum(s, "소리", "볼륨");
-        if (volDirect > 0 || has(s, "소리크게", "볼륨올", "볼륨크게", "소리키워", "크게말", "안내크게", "소리올려")
-                || has(s, "소리작게", "볼륨내", "볼륨작게", "소리줄여", "작게말", "안내작게", "조용히", "소리낮")) {
+        int volDirect = stepNum(s, "소리", "볼륨", "음량");
+        if (volDirect > 0 || (volSub && (up || down))) {
             int cur = volStep(am);
-            int lv = volDirect > 0 ? volDirect
-                    : has(s, "작게", "줄여", "내려", "조용", "낮") ? Math.max(1, cur - 1) : Math.min(3, cur + 1);
+            int lv = volDirect > 0 ? volDirect : down ? Math.max(1, cur - 1) : Math.min(3, cur + 1);
             int max = am.getStreamMaxVolume(android.media.AudioManager.STREAM_MUSIC);
             float[] pct = {0f, 0.35f, 0.6f, 0.85f};
             am.setStreamVolume(android.media.AudioManager.STREAM_MUSIC, Math.max(1, Math.round(max * pct[lv])), 0);
@@ -533,14 +537,21 @@ public class HudActivity extends Activity {
         }
         // 밝기: 1·2·3단계 (1 = 어둡게 35%, 2 = 중간 65%, 3 = 최대). "자동 밝기"로 되돌리면 낮엔 최대, 밤엔 폰 자동
         int brDirect = stepNum(s, "밝기", "화면");
-        if (brDirect > 0 || has(s, "밝게", "밝기올", "환하게", "더밝") || has(s, "어둡게", "밝기내", "밝기줄", "덜밝", "눈부")) {
+        if (!has(s, "자동밝기", "밝기자동") && (brDirect > 0 || brSub)) {
+            boolean brUp = has(s, "밝게", "환하게", "더밝") || (!has(s, "어둡", "눈부", "덜밝") && up);
+            boolean brDown = has(s, "어둡", "눈부", "덜밝") || (!brUp && down);
+            if (brDirect == 0 && !brUp && !brDown) return "밝기를 어떻게 할까요? 밝게, 어둡게, 또는 밝기 1단계부터 3단계로 말씀해 주세요";
             int cur = prefs.getBoolean("auto_bright", true) ? (isDay() ? 3 : 2) : prefs.getInt("bright_step", 3);
-            int lv = brDirect > 0 ? brDirect : has(s, "어둡", "내려", "줄", "덜밝", "눈부") ? Math.max(1, cur - 1) : Math.min(3, cur + 1);
+            int lv = brDirect > 0 ? brDirect : brDown ? Math.max(1, cur - 1) : Math.min(3, cur + 1);
             float[] val = {0f, 0.35f, 0.65f, 1f};
             prefs.edit().putBoolean("auto_bright", false).putInt("bright_step", lv).putFloat("bright_level", val[lv]).apply();
             applyBrightness();
-            return "밝기 " + lv + "단계";
+            return "밝기 " + lv + "단계" + (brDirect == 0 && lv == cur ? (lv == 3 ? ", 가장 밝아요" : ", 가장 어두워요") : "");
         }
+        // "크게", "줄여"만 말하고 무엇을인지 없으면 짐작하지 않고 물음 (속도 글씨는 "속도 크게", "글씨 작게")
+        if ((up || down) && !has(s, "속도", "글씨", "글자", "숫자", "폰트") && s.length() <= 8
+                && !s.matches(".*(가자|가줘|가주|갈래|까지|으로|로가|안내).*"))
+            return "소리, 밝기, 속도 글씨 중에 무엇을 바꿀까요? 예를 들어 소리 크게, 밝게, 글씨 크게라고 말씀해 주세요";
         if (has(s, "자동밝기", "밝기자동")) {
             prefs.edit().putBoolean("auto_bright", true).apply();
             applyBrightness();
@@ -606,7 +617,7 @@ public class HudActivity extends Activity {
     /** 자주 잘못 알아듣는 말 → 원래 명령으로 (발음이 비슷하면 고침) */
     private static final String[] CANON = {
             "뒤집어", "가로로", "세로로", "좌우반전", "상하반전", "색바꿔", "흰색", "초록색", "하늘색", "노란색", "주황색",
-            "크게", "작게", "밝게", "어둡게", "소리크게", "소리작게", "HUD꺼", "다시시작", "경로다시", "목적지바꿔",
+            "글씨크게", "글씨작게", "밝게", "어둡게", "소리크게", "소리작게", "HUD꺼", "다시시작", "경로다시", "목적지바꿔",
             "안내종료", "티맵꺼", "구간끝", "몇시야", "지금속도", "구간평균", "도움말", "경고꺼", "경고켜",
             "블루투스켜", "블루투스꺼", "정리해"};
 
@@ -714,12 +725,12 @@ public class HudActivity extends Activity {
             prefs.edit().putInt("color", c).apply();
             hud.setColor(COLORS[c]);
             cmd = "색을 바꿨어요";
-        } else if (has(s, "크게", "키워")) {
+        } else if (has(s, "속도", "글씨", "글자", "숫자", "폰트") && has(s, "크게", "키워", "키우", "올려", "더크")) {
             int i = Math.min(prefs.getInt("speed_size", 1) + 1, SPEED_SCALES.length - 1);
             prefs.edit().putInt("speed_size", i).apply();
             hud.setSpeedScale(SPEED_SCALES[i]);
             cmd = "속도 크기 " + SPEED_NAMES[i];
-        } else if (has(s, "작게", "줄여")) {
+        } else if (has(s, "속도", "글씨", "글자", "숫자", "폰트") && has(s, "작게", "줄여", "줄이", "내려")) {
             int i = Math.max(prefs.getInt("speed_size", 1) - 1, 0);
             prefs.edit().putInt("speed_size", i).apply();
             hud.setSpeedScale(SPEED_SCALES[i]);
