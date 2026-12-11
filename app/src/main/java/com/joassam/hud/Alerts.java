@@ -84,6 +84,11 @@ public final class Alerts {
     private static float secEndMin = 1e9f;  // 종점 카메라까지 가장 가까웠던 거리
 
     /** 구간단속 종점까지 남은 거리(m), 모르면 -1 */
+    /** 구간 시작 뒤 달린 거리(m) — 남은 거리를 모를 때 화면에 대신 보여 줌 */
+    static int sectionDone() {
+        return inSection ? (int) Math.round(secDist) : -1;
+    }
+
     static int sectionRemain() {
         if (!inSection) return -1;
         if (secLength > 0) return (int) Math.max(0, secLength - secDist);

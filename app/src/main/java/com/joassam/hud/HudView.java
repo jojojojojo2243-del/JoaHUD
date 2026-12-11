@@ -698,7 +698,9 @@ public class HudView extends View {
         float x0 = left + size + size * 0.10f;
         float iw = Math.max(size * 0.6f, left + maxW - x0);
         float ix = x0 + iw / 2f;
-        String rs = remain < 0 ? "구간단속"
+        int done = Alerts.sectionDone();
+        // 남은 거리를 모르면(구간 길이 자료 없음) "구간단속" 대신 지금까지 달린 거리를 보여 줌
+        String rs = remain < 0 ? (done >= 100 ? String.format(Locale.ROOT, "%.1fkm 지남", done / 1000f) : "구간단속")
                 : remain >= 1000 ? String.format(Locale.ROOT, "%.1fkm", remain / 1000f) : (remain / 10 * 10) + "m";
         float bh = size * 0.40f;
         Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
