@@ -317,11 +317,11 @@ public class HudActivity extends Activity {
     private void applyBrightness() {
         android.content.SharedPreferences sp = getSharedPreferences("hud", MODE_PRIVATE);
         boolean auto = sp.getBoolean("auto_bright", true);
-        // 자동: 낮엔 최대로 (햇빛에 앞유리 반사가 잘 보이게), 밤엔 폰 자동 밝기
-        float b = auto ? (isDay() ? 1f : -1f) : sp.getFloat("bright_level", 1f);
+        // 자동(기본): 낮이든 밤이든 항상 최대 밝기 (조조 요청 — 앞유리 반사가 어두워 안 보였음)
+        float b = auto ? 1f : sp.getFloat("bright_level", 1f);
         int heat = Thermal.level(this);
-        // 아주 뜨거울 때만 조금 낮춤 (낮 최대 밝기는 약간 뜨거워도 유지)
-        float cap = heat >= 2 ? 0.6f : heat == 1 && !(auto && isDay()) ? 0.8f : 1f;
+        // 앱이 열 때문에 밝기를 낮추는 건 폰이 정말 위험할 때(48℃ 이상)만. 그 아래는 화면 찍기 횟수만 줄여 열을 낮춤
+        float cap = Thermal.lastTemp >= 48f ? 0.7f : 1f;
         if (b < 0 && heat > 0) b = cap;           // 자동 밝기여도 뜨거우면 낮춤
         else if (b > cap) b = cap;
         WindowManager.LayoutParams lp = getWindow().getAttributes();
@@ -541,7 +541,7 @@ public class HudActivity extends Activity {
             boolean brUp = has(s, "밝게", "환하게", "더밝") || (!has(s, "어둡", "눈부", "덜밝") && up);
             boolean brDown = has(s, "어둡", "눈부", "덜밝") || (!brUp && down);
             if (brDirect == 0 && !brUp && !brDown) return "밝기를 어떻게 할까요? 밝게, 어둡게, 또는 밝기 1단계부터 3단계로 말씀해 주세요";
-            int cur = prefs.getBoolean("auto_bright", true) ? (isDay() ? 3 : 2) : prefs.getInt("bright_step", 3);
+            int cur = prefs.getBoolean("auto_bright", true) ? 3 : prefs.getInt("bright_step", 3);
             int lv = brDirect > 0 ? brDirect : brDown ? Math.max(1, cur - 1) : Math.min(3, cur + 1);
             float[] val = {0f, 0.35f, 0.65f, 1f};
             prefs.edit().putBoolean("auto_bright", false).putInt("bright_step", lv).putFloat("bright_level", val[lv]).apply();

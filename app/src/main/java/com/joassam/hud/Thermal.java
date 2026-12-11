@@ -13,6 +13,8 @@ import android.os.BatteryManager;
 final class Thermal {
     private static long checkedAt = 0;
     private static int level = 0;
+    /** 마지막으로 잰 배터리 온도(℃) */
+    static volatile float lastTemp = 0;
 
     private Thermal() {
     }
@@ -27,6 +29,7 @@ final class Thermal {
             if (b != null) t = b.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) / 10f;
         } catch (Exception ignored) {
         }
+        lastTemp = t;
         int nl;
         // 오르내릴 때 들쭉날쭉하지 않게 1℃ 여유
         if (level == 2) nl = t >= 42 ? 2 : t >= 39 ? 1 : 0;
