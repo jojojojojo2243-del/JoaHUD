@@ -313,6 +313,8 @@ public class HudActivity extends Activity {
         return r < 0.475f ? 1 : r < 0.725f ? 2 : 3;
     }
 
+    private static boolean heatDimmed = false;
+
     /** 밝기: 폰 자동 / 음성으로 정한 값 / 폰이 뜨거우면 낮춤 */
     private void applyBrightness() {
         android.content.SharedPreferences sp = getSharedPreferences("hud", MODE_PRIVATE);
@@ -321,7 +323,15 @@ public class HudActivity extends Activity {
         float b = auto ? 1f : sp.getFloat("bright_level", 1f);
         int heat = Thermal.level(this);
         // 앱이 열 때문에 밝기를 낮추는 건 폰이 정말 위험할 때(48℃ 이상)만. 그 아래는 화면 찍기 횟수만 줄여 열을 낮춤
-        float cap = Thermal.lastTemp >= 48f ? 0.7f : 1f;
+        // 48℃ 넘으면 낮추고, 45℃ 밑으로 식으면 저절로 다시 최대로 (30초마다 확인)
+        if (!heatDimmed && Thermal.lastTemp >= 48f) {
+            heatDimmed = true;
+            NavListenerService.log("폰이 너무 뜨거움 " + Thermal.lastTemp + "℃ → HUD 밝기 잠깐 70%");
+        } else if (heatDimmed && Thermal.lastTemp > 0 && Thermal.lastTemp < 45f) {
+            heatDimmed = false;
+            NavListenerService.log("폰이 식음 " + Thermal.lastTemp + "℃ → HUD 밝기 다시 최대");
+        }
+        float cap = heatDimmed ? 0.7f : 1f;
         if (b < 0 && heat > 0) b = cap;           // 자동 밝기여도 뜨거우면 낮춤
         else if (b > cap) b = cap;
         WindowManager.LayoutParams lp = getWindow().getAttributes();
