@@ -482,6 +482,56 @@ public class TmapA11yService extends AccessibilityService {
         }, 1200); // 미니 창이 생길 시간
     }
 
+    // ── 운전 중 HUD가 닫히고 홈 화면만 떠 있거나 화면이 꺼지면 → HUD로 돌아감 (단순 모드여도) ──
+    private long homeSince = 0, lastScreenOffOpen = 0;
+
+    private boolean isHomePkg(String pk) {
+        if (pk == null || pk.isEmpty()) return false;
+        if (homePkg == null) {
+            try {
+                android.content.pm.ResolveInfo ri = getPackageManager().resolveActivity(
+                        new android.content.Intent(android.content.Intent.ACTION_MAIN)
+                                .addCategory(android.content.Intent.CATEGORY_HOME), 0);
+                homePkg = ri != null && ri.activityInfo != null ? ri.activityInfo.packageName : "";
+            } catch (Throwable t) {
+                homePkg = "";
+            }
+        }
+        return pk.equals(homePkg) || pk.contains("launcher");
+    }
+
+    private void checkHomeIdle() {
+        if (!AutoService.ignOn || AutoService.parked()
+                || HudActivity.visible || DestActivity.visible || MainActivity.visible || ParkActivity.visible
+                || !getSharedPreferences("hud", MODE_PRIVATE).getBoolean("home_back_hud", true)) {
+            homeSince = 0;
+            return;
+        }
+        long now = System.currentTimeMillis();
+        boolean screenOn = true;
+        try {
+            android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+            screenOn = pm == null || pm.isInteractive();
+        } catch (Throwable ignored) {
+        }
+        if (!screenOn) { // 운전 중인데 폰이 대기 모드로 꺼짐 → 화면 켜고 HUD
+            homeSince = 0;
+            if (now - lastScreenOffOpen < 30_000L) return;
+            lastScreenOffOpen = now;
+            NavListenerService.openHudViaHome(this, "운전 중 폰 화면이 꺼짐 → 화면 켜고 HUD로 돌아감");
+            return;
+        }
+        if (!isHomePkg(fgPkg)) { // 다른 앱(티맵·전화 등)을 쓰는 중이면 그대로 둠
+            homeSince = 0;
+            return;
+        }
+        if (homeSince == 0) homeSince = now;
+        // 홈 화면에서 10초 동안 아무것도 안 만지면 HUD로 (사람이 폰을 쓰는 중이면 기다림)
+        if (now - Math.max(homeSince, lastAnyTouch) < 10_000L) return;
+        homeSince = 0;
+        NavListenerService.openHudViaHome(this, "운전 중 홈 화면에 10초 머묾 → HUD로 돌아감");
+    }
+
     /** 길안내 중 티맵 화면을 10초 동안 안 만지면 → 홈 → HUD */
     private void checkTmapIdle() {
         long now = System.currentTimeMillis();
@@ -553,6 +603,7 @@ public class TmapA11yService extends AccessibilityService {
 
     private void tick() {
         checkTmapIdle();
+        checkHomeIdle();
         closeTmapPopups();
         closeSystemPopups();
         if (System.currentTimeMillis() - lastOddCheck > 2000) {
