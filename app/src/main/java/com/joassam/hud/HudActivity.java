@@ -76,6 +76,7 @@ public class HudActivity extends Activity {
             try {
                 Alerts.onLocation(HudActivity.this, loc);
                 Alerts.voice(HudActivity.this, lastKmh);
+                Weather.maybeFetch(HudActivity.this, loc.getLatitude(), loc.getLongitude());
             } catch (Throwable ignored) {
             }
         }
@@ -409,7 +410,7 @@ public class HudActivity extends Activity {
     static boolean looksLikeCommand(String said) {
         String s = said.replace(" ", "");
         return colorByName(s) >= 0 || has(s, "뒤집", "가로", "세로", "반전", "밝게", "어둡게", "크게", "작게", "소리", "볼륨",
-                "경로", "안내", "티맵", "HUD", "허드", "다시시작", "구간", "몇시", "속도", "도움말", "경고", "주차번호", "블루투스", "블투", "정리", "밝기", "틀렸");
+                "경로", "안내", "티맵", "HUD", "허드", "다시시작", "구간", "몇시", "속도", "도움말", "경고", "주차번호", "블루투스", "블투", "정리", "밝기", "틀렸", "날씨");
     }
 
     /** 목적지 화면 등 다른 화면에서 들은 말도 HUD 명령이면 처리 */
@@ -547,6 +548,7 @@ public class HudActivity extends Activity {
                     + "명령 뒤 20초 동안은 부르는 말 없이 바로 말해도 돼요"
                     + (Brain.enabled(this) ? ". 그 밖의 말은 AI가 알아들어요" : "");
         }
+        if (has(s, "날씨", "기온", "몇도", "비와", "비오", "눈와", "눈오")) return Weather.answer();
         // ── 소리·밝기·속도 글씨 구별: "무엇을"(소리/밝기/글씨) + "어떻게"(크게/작게)를 같이 봄 ──
         // (예전: "볼륨 키워", "밝기 키워"처럼 말하면 '키워'만 보고 속도 글씨를 키웠음)
         boolean up = has(s, "크게", "키워", "키우", "올려", "올리", "높여", "높이", "세게", "더크");
