@@ -249,6 +249,14 @@ final class WakeWord {
         if (mute && !steady()) h.postDelayed(unmuteMusic, 2500); // 무슨 일이 있어도 2.5초 뒤엔 다시 켬
     }
 
+    /** 부른 뒤 대답을 기다리는 중 ("네" 다음, "어디로 갈까요?" 다음) */
+    private boolean waitingAnswer() {
+        long n = System.currentTimeMillis();
+        return n < askedUntil || n < destAskUntil;
+    }
+
+    private long answerLogAt = 0;
+
     private boolean tmapTalking() {
         try {
             AudioManager am = (AudioManager) act.getSystemService(Activity.AUDIO_SERVICE);
@@ -366,7 +374,9 @@ final class WakeWord {
         }
         // ── 계속 듣는 귀 (모델이 있으면): 끊기는 틈 없이 듣고, 티맵이 앞에 있어도 들음 ──
 
-        if (tmapTalking()) { // 티맵 안내 음성 중엔 '띵'이 겹치지 않게 끝날 때까지 기다림
+        // 대답을 기다리는 중엔 소리가 나도 기다리지 않고 바로 들음
+        // (예전: "네" 뒤에 미디어 소리가 남아 있으면 최대 15초 기다려서, 그 사이 말한 "○○ 가자"를 놓침)
+        if (!waitingAnswer() && tmapTalking()) { // 티맵 안내 음성 중엔 '띵'이 겹치지 않게 끝날 때까지 기다림
             long now = System.currentTimeMillis();
             if (musicWaitSince == 0) musicWaitSince = now;
             // 소리가 15초 넘게 계속 나면(티맵이 앞에 있을 때 등) 안내 음성이 아니라고 보고 그냥 들음
@@ -430,6 +440,10 @@ final class WakeWord {
     private final RecognitionListener listener = new RecognitionListener() {
         @Override public void onReadyForSpeech(Bundle b) {
             micAliveAt = System.currentTimeMillis();
+            if (waitingAnswer() && micAliveAt - answerLogAt > 4000) {
+                answerLogAt = micAliveAt;
+                NavListenerService.log("대답 듣는 중 (" + (onDevice ? "폰 안 인식기" : "구글 인식기") + ")");
+            }
             h.removeCallbacks(unmuteMusic);
             if (musicMuted) h.postDelayed(unmuteMusic, 1200); // 시작 '띵'이 지나간 뒤 미디어 소리 되살림
         }
@@ -477,7 +491,10 @@ final class WakeWord {
         public void onError(int e) {
             alive();
             long nowE = System.currentTimeMillis();
-            if (e != SpeechRecognizer.ERROR_NO_MATCH && e != SpeechRecognizer.ERROR_SPEECH_TIMEOUT && nowE - lastErrLog > 60_000L) {
+            if (waitingAnswer()) // 대답을 기다리는 중엔 모든 실패를 기록 (못 알아들은 원인 찾기용)
+                NavListenerService.log("대답 못 들음: " + (e == SpeechRecognizer.ERROR_NO_MATCH ? "말을 못 알아들음(7)"
+                        : e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ? "말소리가 없었음(6)" : "인식 오류 " + e));
+            else if (e != SpeechRecognizer.ERROR_NO_MATCH && e != SpeechRecognizer.ERROR_SPEECH_TIMEOUT && nowE - lastErrLog > 60_000L) {
                 lastErrLog = nowE;
                 NavListenerService.log("부르는 말 인식 오류 " + e + (e == 3 || e == 8
                         ? " (마이크를 다른 앱이 쓰는 중 — 티맵 '아리아' 호출이 켜져 있으면 끄세요)" : ""));
@@ -733,6 +750,17 @@ final class WakeWord {
                 boolean asked = System.currentTimeMillis() < askedUntil;
                 askedUntil = 0;
                 NavListenerService.log("이어서 들음: \"" + s0 + "\"");
+                // "네" 다음 "○○ 가자"처럼 장소가 분명한 말 → AI를 거치지 않고 바로 길안내 (AI가 늦거나 막혀도 됨)
+                if (asked && destLike(s0)) {
+                    if (HudActivity.command(s0)) { // "흰색으로" 같은 HUD 명령이면 명령으로
+                        followUntil = 0;
+                        again(1500);
+                        return true;
+                    }
+                    NavListenerService.log("목적지로 봄: \"" + s0 + "\"");
+                    goDest(s0);
+                    return true;
+                }
                 if (handle(s0, !asked)) return true;
                 if (asked) { // "조아야" → "네" → "OO 가자": 장소 말일 때만 목적지 화면
                     if (destLike(s0)) {
@@ -775,8 +803,8 @@ final class WakeWord {
             // "조아야"만 부름 → 화면은 그대로 두고 소리로만 "네" 하고 다음 말을 기다림
             NavListenerService.log("부르기만 함 → 화면 그대로, 다음 말 기다림");
             long now = System.currentTimeMillis();
-            askedUntil = now + 10_000L; // "네" 하고 10초만 기다림
-            followUntil = Math.max(followUntil, now + 10_000L);
+            askedUntil = now + 12_000L; // "네" 하고 12초 기다림
+            followUntil = Math.max(followUntil, now + 12_000L);
             speak("네");
             again(900);
             return true;
