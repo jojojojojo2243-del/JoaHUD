@@ -157,6 +157,13 @@ object TmapEdc {
         d.text = str(first, "szTBTMainText").ifEmpty { str(first, "szCrossName") }
         d.dir = turn(int(first, "nTBTTurnType"), d.text)
         d.distM = int(first, "nTBTDist")
+        // 시험용: 요금소 근처 안내 문구를 기록 (요금소 앞 지도 자동 표시를 만들 수 있는지 보려고)
+        Toll.check("티맵 공식 연동 1번째", d.text + " / " + str(first, "szCrossName"),
+            int(first, "nTBTTurnType"), d.distM, if (sdi.isNotEmpty()) int(sdi, "nSdiType") else -1)
+        if (second.isNotEmpty()) {
+            Toll.check("티맵 공식 연동 2번째", str(second, "szTBTMainText") + " / " + str(second, "szCrossName"),
+                int(second, "nTBTTurnType"), int(second, "nTBTDist"), -1)
+        }
         d.dist = fmt(d.distM)
         d.sub = str(m, "destinationName")
         val nt = int(second, "nTBTTurnType")

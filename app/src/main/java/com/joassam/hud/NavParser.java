@@ -72,6 +72,10 @@ public class NavParser {
         if (!big.equals(text)) addIf(parts, big);
         addIf(parts, sub);
         addIf(parts, info);
+        // 시험용: 요금소 근처 안내 문구를 기록
+        if (TmapA11yService.TMAP.equals(sbn.getPackageName())) { // 다른 앱 알림 글은 기록하지 않음
+            Toll.check("티맵 알림", String.join(" / ", parts), -1, -1, -1);
+        }
 
         // 안드로이드 오토용 길안내 알림(CarAppExtender) 내용도 읽기
         if (e != null) {

@@ -456,6 +456,7 @@ public class TmapA11yService extends AccessibilityService {
     private boolean mayReturnToHud() {
         long now = System.currentTimeMillis();
         return guiding() && !AutoService.parked() && now > autoStartUntil && now > selfTmapUntil
+                && !MapMirror.showing && !MapMirror.consentPending()
                 && !HudActivity.visible && !DestActivity.visible && !MainActivity.visible && !ParkActivity.visible
                 && AutoService.carState == 0 && !AutoService.simple(this)
                 && getSharedPreferences("hud", MODE_PRIVATE).getBoolean("tmap_back_hud", true);
@@ -501,7 +502,7 @@ public class TmapA11yService extends AccessibilityService {
     }
 
     private void checkHomeIdle() {
-        if (!AutoService.ignOn || AutoService.parked()
+        if (!AutoService.ignOn || AutoService.parked() || MapMirror.consentPending()
                 || HudActivity.visible || DestActivity.visible || MainActivity.visible || ParkActivity.visible
                 || !getSharedPreferences("hud", MODE_PRIVATE).getBoolean("home_back_hud", true)) {
             homeSince = 0;
@@ -602,6 +603,12 @@ public class TmapA11yService extends AccessibilityService {
     }
 
     private void tick() {
+        if (MapMirror.consentPending()) {
+            try {
+                clickMapConsent();
+            } catch (Throwable ignored) {
+            }
+        }
         checkTmapIdle();
         checkHomeIdle();
         closeTmapPopups();
@@ -615,6 +622,11 @@ public class TmapA11yService extends AccessibilityService {
         }
         if (!HudActivity.visible) {
             hideCover();
+            return;
+        }
+        if (MapMirror.showing) { // 지도 보기 중: 티맵 팝업 창을 미니 안내 창으로 잘못 알고 덮개로 가리거나 찍지 않게
+            hideCover();
+            status = "지도 보기 중";
             return;
         }
         if (busy) return;
@@ -1401,6 +1413,121 @@ public class TmapA11yService extends AccessibilityService {
         CharSequence t = n.getText() != null ? n.getText() : n.getContentDescription();
         if (t != null && t.toString().trim().length() > 0) sb.append('[').append(t.toString().trim()).append(']');
         for (int i = 0; i < n.getChildCount(); i++) collectText(n.getChild(i), sb, depth + 1);
+    }
+
+    // ── 시험용 지도 보기: 티맵 팝업 창 자리 찾기, 화면 녹화 허락 창 '시작' 대신 누르기 ──
+
+    /** 화면에 떠 있는 티맵 창 중 가장 큰 것(전체 화면은 제외)의 자리. 없으면 null */
+    static Rect tmapMapRect() {
+        TmapA11yService s = instance;
+        if (s == null) return null;
+        try {
+            DisplayMetrics dm = s.getResources().getDisplayMetrics();
+            long screen = (long) dm.widthPixels * dm.heightPixels;
+            Rect best = null;
+            long bestArea = 0;
+            for (AccessibilityWindowInfo w : s.getWindows()) {
+                AccessibilityNodeInfo root = w.getRoot();
+                if (root == null || root.getPackageName() == null || !TMAP.contentEquals(root.getPackageName())) continue;
+                Rect b = new Rect();
+                w.getBoundsInScreen(b);
+                long area = (long) b.width() * b.height();
+                if (area <= 0 || area >= screen * 95 / 100) continue;
+                if (area > bestArea) {
+                    bestArea = area;
+                    best = b;
+                }
+            }
+            return best;
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private long consentSeen = 0, lastConsentClick = 0;
+    private boolean consentLogged = false, consentFullPicked = false, consentSpinnerOpened = false;
+
+    /**
+     * 우리 앱이 방금 띄운 화면 녹화 허락 창에서만(15초 안) '전체 화면'을 고르고 '시작'을 누름.
+     * 다른 앱의 허락 창이나 다른 시스템 창은 누르지 않음.
+     */
+    private void clickMapConsent() {
+        long now = System.currentTimeMillis();
+        if (consentSeen != MapMirror.consentUntil) { // 새 요청 → 상태 초기화
+            consentSeen = MapMirror.consentUntil;
+            consentLogged = false;
+            consentFullPicked = false;
+            consentSpinnerOpened = false;
+        }
+        if (now - lastConsentClick < 600) return;
+        for (AccessibilityWindowInfo w : getWindows()) {
+            AccessibilityNodeInfo root = w.getRoot();
+            if (root == null || root.getPackageName() == null) continue;
+            String pk = root.getPackageName().toString();
+            if (pk.equals(TMAP) || pk.equals(getPackageName())) continue;
+            if (!pk.contains("systemui") && !pk.equals("android")) continue; // 허락 창은 시스템 화면
+            StringBuilder sb = new StringBuilder();
+            collectText(root, sb, 0);
+            String all = sb.toString();
+            boolean dialog = all.contains("녹화") || all.contains("공유") || all.contains("전송")
+                    || all.contains("조아 HUD") || all.contains("캐스트");
+            if (!dialog) continue;
+            if (!consentLogged) {
+                consentLogged = true;
+                NavListenerService.log("지도 보기: 녹화 허락 창 내용 " + all);
+            }
+            // 1) '앱 하나만' 고르는 칸이 있으면 '전체 화면'으로 바꿈 (HUD는 티맵 창 자리를 화면에서 잘라 쓰기 때문)
+            boolean single = all.contains("단일 앱") || all.contains("앱 하나") || all.contains("한 개의 앱")
+                    || all.contains("앱 1개") || all.contains("하나의 앱");
+            if (single && !consentFullPicked) {
+                AccessibilityNodeInfo full = findTextNode(root, "전체 화면", false);
+                if (full != null && clickNode(full)) {
+                    consentFullPicked = true;
+                    lastConsentClick = now;
+                    NavListenerService.log("지도 보기: 허락 창에서 '전체 화면' 고름");
+                    return;
+                }
+                if (!consentSpinnerOpened) {
+                    for (String k : new String[]{"단일 앱", "앱 하나", "한 개의 앱", "앱 1개", "하나의 앱"}) {
+                        AccessibilityNodeInfo sp = findTextNode(root, k, false);
+                        if (sp != null && clickNode(sp)) {
+                            consentSpinnerOpened = true;
+                            lastConsentClick = now;
+                            NavListenerService.log("지도 보기: 허락 창 고르는 칸 엶 (" + k + ")");
+                            return;
+                        }
+                    }
+                }
+            }
+            // 2) 시작 버튼
+            for (String k : new String[]{"지금 시작", "시작", "화면 공유", "공유 시작", "녹화 시작", "시작하기"}) {
+                AccessibilityNodeInfo b = findTextNode(root, k, true);
+                if (b != null && clickNode(b)) {
+                    lastConsentClick = now;
+                    NavListenerService.log("지도 보기: 허락 창 [" + k + "] 대신 누름");
+                    return;
+                }
+            }
+        }
+    }
+
+    /** exact: 글자가 정확히 같은 것만, 아니면 포함 */
+    private AccessibilityNodeInfo findTextNode(AccessibilityNodeInfo root, String word, boolean exact) {
+        List<AccessibilityNodeInfo> q = root.findAccessibilityNodeInfosByText(word);
+        if (q == null) return null;
+        for (AccessibilityNodeInfo n : q) {
+            CharSequence t = n.getText() != null ? n.getText() : n.getContentDescription();
+            if (t == null) continue;
+            String a = norm(t.toString()), b = norm(word);
+            if (exact ? a.equals(b) : a.contains(b)) return n;
+        }
+        return null;
+    }
+
+    private boolean clickNode(AccessibilityNodeInfo n) {
+        AccessibilityNodeInfo c = n;
+        for (int i = 0; i < 4 && c != null && !c.isClickable(); i++) c = c.getParent();
+        return c != null && c.isEnabled() && c.performAction(AccessibilityNodeInfo.ACTION_CLICK);
     }
 
     private Rect findTmapWidget() {

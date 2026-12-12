@@ -141,6 +141,8 @@ public class HudActivity extends Activity {
         hud.setAlertsOn(prefs.getBoolean("alerts_on", true));
         hud.setSpeedScale(SPEED_SCALES[prefs.getInt("speed_size", 1) % SPEED_SCALES.length]);
         root.addView(hud, new FrameLayout.LayoutParams(-1, -1));
+        rootView = root;
+        buildMapView(root);
         applyMirror();
 
         controls = new LinearLayout(this);
@@ -254,7 +256,222 @@ public class HudActivity extends Activity {
     private void applyMirror() {
         hud.setScaleX(prefs.getBoolean("mirror_h", true) ? -1f : 1f);
         hud.setScaleY(prefs.getBoolean("flip_v", false) ? -1f : 1f);
+        if (mapBox != null) { // 지도도 HUD와 똑같이 뒤집어서 앞유리에 바로 보이게
+            mapBox.setScaleX(hud.getScaleX());
+            mapBox.setScaleY(hud.getScaleY());
+        }
     }
+
+    // ── 시험용 지도 보기: 화면 녹화로 받은 티맵 지도를 그림 처리 없이 바로 그리고, 뷰째 뒤집음 ──
+    private FrameLayout rootView, mapBox;
+    private android.view.TextureView mapView;
+    private android.widget.TextView mapFps;
+    private android.view.Surface mapSurface;
+    private android.graphics.Rect mapRect;
+    private int mapFrames = 0, mapSecs = 0, mapFramesTotal = 0, mapFpsMin = Integer.MAX_VALUE;
+    private long mapShownAt = 0;
+    private static final long MAP_SHOW_MS = 30_000L; // 이 시간이 지나면 HUD로 돌아옴
+
+    private void buildMapView(FrameLayout root) {
+        mapBox = new FrameLayout(this);
+        mapBox.setBackgroundColor(Color.BLACK);
+        mapView = new android.view.TextureView(this);
+        mapBox.addView(mapView, new FrameLayout.LayoutParams(-1, -1));
+        mapFps = new android.widget.TextView(this);
+        mapFps.setTextColor(Color.YELLOW);
+        mapFps.setTextSize(13);
+        mapFps.setBackgroundColor(Color.argb(150, 0, 0, 0));
+        mapFps.setPadding(8, 2, 8, 2);
+        mapBox.addView(mapFps, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START));
+        mapBox.setVisibility(View.GONE);
+        root.addView(mapBox, new FrameLayout.LayoutParams(-1, -1));
+        mapView.setSurfaceTextureListener(new android.view.TextureView.SurfaceTextureListener() {
+            @Override
+            public void onSurfaceTextureAvailable(android.graphics.SurfaceTexture st, int w, int h) {
+                if (MapMirror.showing) attachMap();
+            }
+
+            @Override
+            public void onSurfaceTextureSizeChanged(android.graphics.SurfaceTexture st, int w, int h) {
+                applyMapTransform();
+            }
+
+            @Override
+            public boolean onSurfaceTextureDestroyed(android.graphics.SurfaceTexture st) {
+                MapMirror.setSurface(null);
+                releaseMapSurface();
+                return true;
+            }
+
+            @Override
+            public void onSurfaceTextureUpdated(android.graphics.SurfaceTexture st) {
+                mapFrames++; // 실제로 화면에 그려진 장수
+            }
+        });
+    }
+
+    /** 녹화 서비스가 준비됨 → 지도 보기를 기다리던 중이면 띄움 */
+    static void mapReady(Context c) {
+        HudActivity a = current != null ? current.get() : null;
+        if (a == null || a.isFinishing() || !MapMirror.pendingShow) return;
+        MapMirror.pendingShow = false;
+        // 허락 화면이 닫히고 HUD가 다시 앞에 올 시간을 줌
+        a.handler.postDelayed(() -> {
+            if (a.isFinishing()) return;
+            a.say(a.showMap());
+        }, 900);
+    }
+
+    /** 녹화가 끝남 → 지도 보기 중이면 닫음 */
+    static void mapGone() {
+        HudActivity a = current != null ? current.get() : null;
+        if (a == null) return;
+        a.runOnUiThread(() -> a.hideMap("화면 녹화 끝남"));
+    }
+
+    private String showMap() {
+        if (!MapMirror.ready()) {
+            MapMirror.pendingShow = true;
+            MapConsentActivity.open(this);
+            return "화면 녹화를 시작할게요";
+        }
+        android.graphics.Rect r = TmapA11yService.tmapMapRect();
+        if (r == null) {
+            NavListenerService.log("지도 보기: 화면에 티맵 창이 없음 (티맵을 팝업 창으로 띄워야 함)");
+            return "티맵을 팝업 창으로 먼저 띄워 주세요";
+        }
+        mapRect = r;
+        MapMirror.showing = true;
+        mapFrames = 0;
+        mapSecs = 0;
+        mapFramesTotal = 0;
+        mapFpsMin = Integer.MAX_VALUE;
+        mapShownAt = System.currentTimeMillis();
+        mapFps.setText("지도 …장/초");
+        layoutMap();
+        mapBox.setVisibility(View.VISIBLE);
+        if (mapView.isAvailable()) attachMap();
+        handler.removeCallbacks(mapTick);
+        handler.postDelayed(mapTick, 1000);
+        NavListenerService.log("지도 보기 시작: 티맵 창 " + r.toShortString() + ", 녹화 " + MapMirror.vdW + "x" + MapMirror.vdH
+                + ", 화면 " + MapMirror.screenW + "x" + MapMirror.screenH);
+        return "지도를 보여 드릴게요";
+    }
+
+    private void hideMap(String why) {
+        handler.removeCallbacks(mapTick);
+        if (!MapMirror.showing && (mapBox == null || mapBox.getVisibility() != View.VISIBLE)) return;
+        MapMirror.showing = false;
+        MapMirror.setSurface(null); // 녹화는 유지, 그리기만 멈춤 (발열 줄이기)
+        releaseMapSurface();
+        if (mapBox != null) mapBox.setVisibility(View.GONE);
+        if (mapSecs > 0) {
+            NavListenerService.log(String.format(java.util.Locale.ROOT, "지도 보기 끝 (%s): %d초, 평균 %.1f장/초, 가장 낮을 때 %d장/초",
+                    why, mapSecs, mapFramesTotal / (float) mapSecs, mapFpsMin == Integer.MAX_VALUE ? 0 : mapFpsMin));
+        } else {
+            NavListenerService.log("지도 보기 끝 (" + why + ")");
+        }
+    }
+
+    private void attachMap() {
+        if (!MapMirror.ready() || !mapView.isAvailable()) return;
+        android.graphics.SurfaceTexture st = mapView.getSurfaceTexture();
+        if (st == null) return;
+        st.setDefaultBufferSize(MapMirror.vdW, MapMirror.vdH);
+        releaseMapSurface();
+        mapSurface = new android.view.Surface(st);
+        MapMirror.setSurface(mapSurface);
+        applyMapTransform();
+    }
+
+    private void releaseMapSurface() {
+        if (mapSurface != null) {
+            try {
+                mapSurface.release();
+            } catch (Throwable ignored) {
+            }
+            mapSurface = null;
+        }
+    }
+
+    /** 티맵 창이 가리지 않는 가장 넓은 자리에 지도를 놓음 (좁으면 화면 전체) */
+    private void layoutMap() {
+        if (mapRect == null || rootView == null) return;
+        int[] o = new int[2];
+        rootView.getLocationOnScreen(o);
+        int W = rootView.getWidth() > 0 ? rootView.getWidth() : MapMirror.screenW;
+        int H = rootView.getHeight() > 0 ? rootView.getHeight() : MapMirror.screenH;
+        int t = mapRect.top - o[1], b = mapRect.bottom - o[1], l = mapRect.left - o[0], r = mapRect.right - o[0];
+        int[][] c = {
+                {0, 0, W, Math.max(0, t)},            // 위
+                {0, Math.min(H, b), W, H},             // 아래
+                {0, 0, Math.max(0, l), H},             // 왼쪽
+                {Math.min(W, r), 0, W, H}};            // 오른쪽
+        int best = -1;
+        long bestA = 0;
+        for (int i = 0; i < c.length; i++) {
+            long a = (long) (c[i][2] - c[i][0]) * (c[i][3] - c[i][1]);
+            if (a > bestA) {
+                bestA = a;
+                best = i;
+            }
+        }
+        FrameLayout.LayoutParams lp;
+        if (best < 0 || bestA < (long) W * H / 5) {
+            lp = new FrameLayout.LayoutParams(-1, -1);
+        } else {
+            lp = new FrameLayout.LayoutParams(c[best][2] - c[best][0], c[best][3] - c[best][1]);
+            lp.leftMargin = c[best][0];
+            lp.topMargin = c[best][1];
+        }
+        mapBox.setLayoutParams(lp);
+        mapBox.post(this::applyMapTransform);
+    }
+
+    /** 녹화 화면(폰 전체) 중 티맵 창 부분만 잘라서 지도 칸에 맞춰 키움 */
+    private void applyMapTransform() {
+        if (mapRect == null || mapView == null) return;
+        int vw = mapView.getWidth(), vh = mapView.getHeight();
+        int sw = MapMirror.screenW, sh = MapMirror.screenH;
+        if (vw <= 0 || vh <= 0 || sw <= 0 || sh <= 0 || mapRect.width() <= 0 || mapRect.height() <= 0) return;
+        android.graphics.Matrix m = new android.graphics.Matrix();
+        m.setScale(sw / (float) vw, sh / (float) vh); // 뷰 좌표 → 폰 화면 좌표
+        m.postTranslate(-mapRect.left, -mapRect.top);
+        float k = Math.min(vw / (float) mapRect.width(), vh / (float) mapRect.height());
+        m.postScale(k, k);
+        m.postTranslate((vw - mapRect.width() * k) / 2f, (vh - mapRect.height() * k) / 2f);
+        mapView.setTransform(m);
+        mapView.invalidate();
+    }
+
+    private final Runnable mapTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!MapMirror.showing) return;
+            int f = mapFrames;
+            mapFrames = 0;
+            mapSecs++;
+            mapFramesTotal += f;
+            if (mapSecs > 1) mapFpsMin = Math.min(mapFpsMin, f); // 첫 1초는 시작 중이라 뺌
+            mapFps.setText("지도 " + f + "장/초");
+            // 티맵 창이 옮겨졌거나 사라졌는지 확인
+            android.graphics.Rect r = TmapA11yService.tmapMapRect();
+            if (r == null) {
+                hideMap("티맵 창이 안 보임");
+                say("티맵 창이 안 보여서 지도를 닫았어요");
+                return;
+            }
+            if (!r.equals(mapRect)) {
+                mapRect = r;
+                layoutMap();
+            }
+            if (System.currentTimeMillis() - mapShownAt > MAP_SHOW_MS) {
+                hideMap("30초 지남");
+                return;
+            }
+            handler.postDelayed(this, 1000);
+        }
+    };
 
     private Button ctrl(String s, View.OnClickListener l) {
         Button btn = new Button(this);
@@ -411,7 +628,8 @@ public class HudActivity extends Activity {
     static boolean looksLikeCommand(String said) {
         String s = said.replace(" ", "");
         return colorByName(s) >= 0 || has(s, "뒤집", "가로", "세로", "반전", "밝게", "어둡게", "크게", "작게", "소리", "볼륨",
-                "경로", "안내", "티맵", "HUD", "허드", "다시시작", "구간", "몇시", "속도", "도움말", "경고", "주차번호", "블루투스", "블투", "정리", "밝기", "틀렸", "날씨");
+                "경로", "안내", "티맵", "HUD", "허드", "다시시작", "구간", "몇시", "속도", "도움말", "경고", "주차번호", "블루투스", "블투", "정리", "밝기", "틀렸", "날씨",
+                "지도보여", "지도켜", "지도보기", "지도띄워");
     }
 
     /** 목적지 화면 등 다른 화면에서 들은 말도 HUD 명령이면 처리 */
@@ -534,7 +752,22 @@ public class HudActivity extends Activity {
                 if (m != null && !isFinishing()) say(m);
             });
         }
+        // 시험용 지도 보기: "지도 보여 줘"(보는 중에 다시 말하면 닫힘), "지도 꺼"
+        String sm = s.replace("목적지", "목적_"); // "목적지도 좀 바꿔"가 지도 명령으로 잡히지 않게
+        if (has(sm, "지도꺼", "지도닫", "지도그만", "지도치워", "지도없애", "지도끄")) {
+            if (!MapMirror.showing) return "지금 지도를 안 보여 주고 있어요";
+            hideMap("음성 명령");
+            return "HUD로 돌아갈게요";
+        }
+        if (has(sm, "지도보여", "지도켜", "지도보기", "지도띄워", "지도열어", "지도좀", "맵보여", "지도보자")) {
+            if (MapMirror.showing) {
+                hideMap("다시 말함");
+                return "HUD로 돌아갈게요";
+            }
+            return showMap();
+        }
         if (has(s, "HUD켜", "HUD보여", "HUD로", "허드켜", "허드보여", "헤드업켜", "헤드업보여", "헤드업으로", "에이치유디켜")) {
+            if (MapMirror.showing) hideMap("HUD로 명령");
             startActivity(new android.content.Intent(this, HudActivity.class)
                     .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK | android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
             return "HUD를 보여 드릴게요";
@@ -897,6 +1130,7 @@ public class HudActivity extends Activity {
         } catch (Exception ignored) {
         }
         running = false;
+        hideMap("HUD 화면 닫힘");
         handler.removeCallbacksAndMessages(null);
         try {
             if (socket != null) socket.close();
