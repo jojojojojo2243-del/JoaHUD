@@ -142,17 +142,28 @@ final class Weather {
         }
     }
 
-    /** "기온 3도, 비 와요(1시간 2mm)" */
+    private static String ptySentence(int p) {
+        switch (p) {
+            case 1: return "비가 와요";
+            case 2: return "비와 눈이 와요";
+            case 3: return "눈이 와요";
+            case 5: return "빗방울이 떨어져요";
+            case 6: return "빗방울과 눈이 날려요";
+            case 7: return "눈이 날려요";
+            default: return "비나 눈은 안 와요";
+        }
+    }
+
+    /** "기온 영하 2도, 눈이 와요" */
     static String summary() {
         if (!ok) return "날씨 자료 없음";
         StringBuilder b = new StringBuilder();
-        if (!Float.isNaN(temp)) b.append("기온 ").append(Math.round(temp)).append("도");
-        String n = ptyName(pty);
-        if (n.isEmpty()) b.append(b.length() > 0 ? ", " : "").append("비나 눈은 안 와요");
-        else {
-            b.append(b.length() > 0 ? ", " : "").append(n).append(" 와요");
-            if (rain1h > 0) b.append(" (1시간 ").append(rain1h >= 1 ? String.valueOf(Math.round(rain1h)) : "1 미만").append("mm)");
+        if (!Float.isNaN(temp)) {
+            int t = Math.round(temp);
+            b.append("기온 ").append(t < 0 ? "영하 " + (-t) : String.valueOf(t)).append("도, ");
         }
+        b.append(ptySentence(pty));
+        if (pty != 0 && rain1h >= 1) b.append(", 1시간에 ").append(Math.round(rain1h)).append("밀리");
         return b.toString();
     }
 
@@ -161,6 +172,87 @@ final class Weather {
         if (fresh()) return "지금 " + summary();
         if (!lastFail.isEmpty()) return "날씨를 아직 못 받았어요. " + lastFail;
         return "날씨를 아직 못 받았어요. 조금 뒤에 다시 물어봐 주세요";
+    }
+
+    // ───────── 노면 상태 짐작 (날씨로 추측 — 실제 노면을 보는 건 아님) ─────────
+    // 도로교통법 시행규칙 제19조: 비에 젖음·눈 20mm 미만 → 최고속도의 20% 감속,
+    // 노면 결빙·폭우·폭설 등 가시거리 100m 이내·눈 20mm 이상 → 50% 감속
+    static final int ROAD_OK = 0, ROAD_WET = 1, ROAD_SNOW = 2, ROAD_ICE = 3, ROAD_HEAVY = 4;
+
+    static int road() {
+        if (!fresh()) return ROAD_OK;
+        boolean wet = pty == 1 || pty == 2 || pty == 5 || pty == 6 || rain1h > 0;
+        boolean snow = pty == 2 || pty == 3 || pty == 6 || pty == 7;
+        if (!Float.isNaN(temp) && temp <= 0f && (wet || snow)) return ROAD_ICE; // 영하에 비·눈 → 얼 수 있음
+        if (rain1h >= 30f) return ROAD_HEAVY;                                  // 시간당 30mm 넘는 폭우
+        if (snow) return ROAD_SNOW;
+        if (wet) return ROAD_WET;
+        return ROAD_OK;
+    }
+
+    /** 법정 감속 비율로 줄인 속도를 쓸 때 곱하는 값 */
+    static float factor() {
+        int r = road();
+        return r == ROAD_ICE || r == ROAD_HEAVY ? 0.5f : r == ROAD_OK ? 1f : 0.8f;
+    }
+
+    /** "빗길이라" 같은 짧은 이유 */
+    static String roadWord() {
+        switch (road()) {
+            case ROAD_WET: return "빗길이라";
+            case ROAD_SNOW: return "눈길이라";
+            case ROAD_ICE: return "길이 얼 수 있어서";
+            case ROAD_HEAVY: return "폭우라";
+            default: return "";
+        }
+    }
+
+    /** 제한속도를 날씨에 맞게 줄인 값 (10 단위 내림, 맑으면 그대로) */
+    static int safeLimit(int limit) {
+        if (limit <= 0) return limit;
+        float f = factor();
+        if (f >= 1f) return limit;
+        return Math.max(10, (int) (limit * f)); // 80 → 빗길 64, 결빙 40
+    }
+
+    private static int lastRoadSaid = ROAD_OK;
+    private static long lastRoadSaidAt = 0;
+
+    /** 운전 중 노면 상태가 바뀌면 한 번 말로 알림 (10분 안에 같은 말 반복 안 함) */
+    static void checkChange(Context c, float kmh) {
+        if (!fresh() || kmh < 10) return;
+        int r = road();
+        long now = System.currentTimeMillis();
+        if (r == lastRoadSaid) return;
+        if (now - lastRoadSaidAt < 10 * 60_000L && r != ROAD_ICE && r != ROAD_HEAVY) return;
+        int before = lastRoadSaid;
+        lastRoadSaid = r;
+        lastRoadSaidAt = now;
+        String msg;
+        switch (r) {
+            case ROAD_WET: msg = "비가 와서 길이 젖었어요. 평소보다 20퍼센트 줄여 주세요"; break;
+            case ROAD_SNOW: msg = "눈이 와요. 평소보다 20퍼센트 줄이고, 눈이 쌓이면 절반으로 줄여 주세요"; break;
+            case ROAD_ICE: msg = "영하에 비나 눈이 와서 길이 얼 수 있어요. 다리 위와 터널 출구 조심하고, 평소의 절반으로 줄여 주세요"; break;
+            case ROAD_HEAVY: msg = "비가 아주 많이 와요. 앞이 잘 안 보이면 평소의 절반으로 줄여 주세요"; break;
+            default:
+                if (before == ROAD_OK) return;
+                msg = "비나 눈이 그쳤어요. 길이 젖어 있을 수 있으니 조심하세요";
+        }
+        NavListenerService.log("날씨 경고: " + msg);
+        HudActivity.announce(c, msg);
+    }
+
+    /** 시동 걸 때 한 줄 브리핑 ("지금 기온 3도, 비 와요. ") — 자료가 없으면 빈 말 */
+    static String briefing() {
+        if (!fresh()) return "";
+        String b = summary();
+        int r = road();
+        lastRoadSaid = r; // 브리핑에서 말했으니 출발 직후 같은 경고를 또 하지 않음
+        lastRoadSaidAt = System.currentTimeMillis();
+        if (r == ROAD_ICE) b += ". 길이 얼 수 있으니 조심하세요";
+        else if (r != ROAD_OK) b += ". 길이 미끄러울 수 있어요";
+        else if (!Float.isNaN(temp) && temp <= 2f) b += ". 그늘진 곳은 살얼음 조심하세요";
+        return "지금 " + b + ". ";
     }
 
     /** 위도·경도 → 기상청 격자(nx, ny). 기상청 공개 변환식(람베르트 정각원추) */

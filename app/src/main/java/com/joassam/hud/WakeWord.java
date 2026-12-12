@@ -642,9 +642,10 @@ final class WakeWord {
 
     private void doAskDest(String rn) {
         destResume = rn == null || rn.trim().isEmpty() ? null : rn.trim();
-        String q = destResume != null ? "아까 가던 " + destResume + ", 계속 갈까요?" : "어디로 갈까요?";
+        String q = Weather.briefing() // 날씨 자료가 있으면 "지금 기온 3도, 비 와요. " 먼저
+                + (destResume != null ? "아까 가던 " + destResume + ", 계속 갈까요?" : "어디로 갈까요?");
         long now = System.currentTimeMillis();
-        destAskUntil = now + 16_000L; // 묻는 말 약 3초 + 대답 기다림 약 13초 ("하이 조아" 없이 바로 대답)
+        destAskUntil = now + 16_000L + q.length() * 120L; // 묻는 말(날씨 브리핑 포함) + 대답 기다림 약 13초
         askedUntil = 0;
         followUntil = Math.max(followUntil, destAskUntil);
         NavListenerService.log("HUD에서 목적지 물음: " + q);
@@ -655,7 +656,7 @@ final class WakeWord {
                 destAskUntil = 0;
                 NavListenerService.log("목적지 대답 없음 → HUD 그대로");
             }
-        }, 16_500L);
+        }, destAskUntil - now + 500L);
     }
 
     /** 목적지 물음에 대한 대답 처리 */

@@ -77,6 +77,7 @@ public class HudActivity extends Activity {
                 Alerts.onLocation(HudActivity.this, loc);
                 Alerts.voice(HudActivity.this, lastKmh);
                 Weather.maybeFetch(HudActivity.this, loc.getLatitude(), loc.getLongitude());
+                Weather.checkChange(HudActivity.this, lastKmh);
             } catch (Throwable ignored) {
             }
         }

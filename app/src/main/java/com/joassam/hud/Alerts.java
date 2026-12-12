@@ -709,6 +709,8 @@ public final class Alerts {
         }
         if (say > 0) {
             String lim = h.limit > 0 ? ", 제한속도 " + h.limit : "";
+            int safe = Weather.safeLimit(h.limit);
+            if (h.limit > 0 && safe < h.limit) lim += ", " + Weather.roadWord() + " " + safe + " 이하로"; // 비·눈 오면 법정 감속 반영
             String what = h.school ? "어린이 보호구역" : (h.section && h.secStart) ? "구간단속 시작" : "단속카메라";
             boolean near = say <= 100;
             if (h.conf < 40) { // 1단계: 옆길 카메라로 봄 → 말 안 함
@@ -731,9 +733,10 @@ public final class Alerts {
             return;
         }
         // 카메라 200m 안에서 제한속도보다 빠르면: 삐삐삐 + "속도를 줄이세요"
-        if (!warnedFast && h.conf >= 70 && h.limit > 0 && h.dist < 200 && kmh > h.limit + 5) {
+        int warnAt = Weather.safeLimit(h.limit); // 비·눈 오면 줄인 속도를 넘을 때 경고
+        if (!warnedFast && h.conf >= 70 && h.limit > 0 && h.dist < 200 && kmh > warnAt + 5) {
             warnedFast = true;
-            lastSpoken = "속도를 줄이세요 (" + Math.round(kmh) + "/" + h.limit + ")";
+            lastSpoken = "속도를 줄이세요 (" + Math.round(kmh) + "/" + warnAt + (warnAt < h.limit ? " 날씨 감속" : "") + ")";
             NavListenerService.log("경고 말함: " + lastSpoken);
             HudActivity.alert(c, "속도를 줄이세요", 3);
         }
