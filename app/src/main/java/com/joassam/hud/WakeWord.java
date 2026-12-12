@@ -120,6 +120,8 @@ final class WakeWord {
         }
         tts = null;
         ttsReady = false;
+        pendingSay = null;
+        ttsH.removeCallbacksAndMessages(null);
         h.removeCallbacksAndMessages(null);
         if (sr != null) {
             try {
@@ -576,16 +578,64 @@ final class WakeWord {
     private android.speech.tts.TextToSpeech tts;
     private boolean ttsReady = false;
 
-    /** 화면을 바꾸지 않고 소리로만 대답 */
+    /** 말하기 준비가 안 끝났을 때 맡아 둔 말 (준비되면 바로 말함 — 예전엔 그냥 버려서 "네"가 안 들렸음) */
+    private volatile String pendingSay = null;
+    private volatile boolean ttsInitFailed = false;
+    /** 말하기 준비가 늦을 때 다시 만드는 검사용 (again()이 h를 비워도 지워지지 않게 따로 둠) */
+    private final Handler ttsH = new Handler(Looper.getMainLooper());
+
     /** 미리 말할 준비 (처음 "네"가 늦거나 빠지지 않게) */
     private void initTts() {
         if (tts != null) return;
+        ttsReady = false;
+        ttsInitFailed = false;
         try {
-            tts = new android.speech.tts.TextToSpeech(act.getApplicationContext(), st -> {
+            final android.speech.tts.TextToSpeech[] made = new android.speech.tts.TextToSpeech[1];
+            made[0] = new android.speech.tts.TextToSpeech(act.getApplicationContext(), st -> ttsH.post(() -> {
+                // post: 만드는 도중 바로 불려도 tts 칸이 채워진 뒤에 처리
+                if (made[0] == null || tts != made[0]) return; // 그사이 새로 만든 경우 옛것은 무시
                 ttsReady = st == android.speech.tts.TextToSpeech.SUCCESS;
-                if (ttsReady && tts != null) tts.setLanguage(java.util.Locale.KOREAN);
-            });
+                if (!ttsReady) {
+                    ttsInitFailed = true;
+                    NavListenerService.log("말하기 준비 실패(" + st + ") → 다음 대답 때 다시 만듦");
+                    return;
+                }
+                tts.setLanguage(java.util.Locale.KOREAN);
+                String m = pendingSay;
+                pendingSay = null;
+                if (m != null) sayNow(m);
+            }));
+            tts = made[0];
+        } catch (Exception e) {
+            tts = null;
+            ttsInitFailed = true;
+            NavListenerService.log("말하기 기능을 못 만듦: " + e.getClass().getSimpleName());
+        }
+    }
+
+    /** 말하기를 새로 만들고 msg를 맡겨 둠 (준비되면 말함) */
+    private void restartTts(String msg) {
+        try {
+            if (tts != null) tts.shutdown();
         } catch (Exception ignored) {
+        }
+        tts = null;
+        pendingSay = msg;
+        initTts();
+    }
+
+    /** 실제로 말함. 실패하면 말하기를 새로 만들어 한 번 더 */
+    private void sayNow(String msg) {
+        spoke(msg);         // 늦게 말하는 경우도 '자기 목소리' 시간을 지금부터 다시 잼
+        musicMute(false);
+        int r = android.speech.tts.TextToSpeech.ERROR;
+        try {
+            if (tts != null) r = tts.speak(msg, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "wake");
+        } catch (Exception ignored) {
+        }
+        if (r != android.speech.tts.TextToSpeech.SUCCESS) {
+            NavListenerService.log("대답 소리 내기 실패 → 말하기 다시 만들어 한 번 더: \"" + msg + "\"");
+            restartTts(msg);
         }
     }
 
@@ -596,20 +646,20 @@ final class WakeWord {
         if (sr != null) { // 대답하는 동안 인식기는 멈춤 (띠리링·자기 목소리 듣기 방지)
             try { sr.cancel(); } catch (Exception ignored) { }
         }
-        try {
-            if (tts == null) {
-                tts = new android.speech.tts.TextToSpeech(act.getApplicationContext(), st -> {
-                    ttsReady = st == android.speech.tts.TextToSpeech.SUCCESS;
-                    if (ttsReady && tts != null) {
-                        tts.setLanguage(java.util.Locale.KOREAN);
-                        tts.speak(msg, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "wake");
-                    }
-                });
-            } else if (ttsReady) {
-                tts.speak(msg, android.speech.tts.TextToSpeech.QUEUE_FLUSH, null, "wake");
-            }
-        } catch (Exception ignored) {
+        if (tts != null && ttsReady) {
+            sayNow(msg);
+            return;
         }
+        // 아직 준비 중이거나 준비가 실패함 → 말을 맡겨 두고(준비되면 말함), 실패했으면 새로 만듦
+        if (tts == null || ttsInitFailed) restartTts(msg);
+        else pendingSay = msg;
+        // 3초 안에 준비가 안 되면 새로 만들어서라도 말함
+        ttsH.postDelayed(() -> {
+            if (on && !ttsReady && msg.equals(pendingSay)) {
+                NavListenerService.log("말하기 준비가 3초 넘게 안 됨 → 다시 만듦");
+                restartTts(msg);
+            }
+        }, 3000);
     }
 
     /** 장소로 가자는 말인가 ("대전역 가자", "집으로", "○○ 안내해 줘") */
@@ -732,6 +782,39 @@ final class WakeWord {
             "좋아야", "조와야"};
     /** 부르는 말은 말의 맨 앞(3글자 안)에 있어야 함 — 문장 중간에 섞인 소리로 반응하지 않게 */
     private static final int WAKE_MAX_POS = 3;
+    /**
+     * 짧게 부르는 말 "조아"·"좋아" (조조님이 실제로 이렇게 부름). 일상 대화와 헷갈리지 않게
+     * ① 들은 말의 맨 앞일 때만 ② 바로 뒤가 "좋아요·좋아서·좋아하·좋아 보이네"처럼 이어지는 말이 아닐 때만 인정.
+     */
+    private static final String[] SHORT_ALIAS = {"조아", "좋아", "조와", "죠아"};
+    private static final String NOT_CALL_NEXT = "요서하보했해지다는은라도졌네고게면";
+
+    /** said(띄어쓰기 뺀 말)가 짧은 부르는 말로 시작하면 그 뒤에 남은 말, 아니면 null */
+    static String shortRest(String said) {
+        if (said == null) return null;
+        for (String a : SHORT_ALIAS) {
+            if (!said.startsWith(a)) continue;
+            String rest = said.substring(a.length());
+            if (!rest.isEmpty() && NOT_CALL_NEXT.indexOf(rest.charAt(0)) >= 0) return null;
+            return rest.trim();
+        }
+        return null;
+    }
+
+    /**
+     * 부르는 말 찾기: ① 설정한 말(기본 "조아야") ② "하이 좋아"·"좋아야" 같은 비슷한 말 ③ (allowShort면) "조아"·"좋아".
+     * said는 띄어쓰기 뺀 말. 찾으면 그 뒤에 남은 말, 없으면 null
+     */
+    static String wakeRest(String said, String w, boolean allowShort) {
+        String r = after(said, w);
+        if (r != null) return r;
+        if (!w.contains("조아") && !w.contains("좋아")) return null; // 부르는 말을 아예 다른 말로 바꾼 경우
+        for (String a : JOA_ALIAS) {
+            r = after(said, a);
+            if (r != null) return r;
+        }
+        return allowShort ? shortRest(said) : null;
+    }
 
 
     private boolean check(List<String> heard) {
@@ -740,8 +823,11 @@ final class WakeWord {
         // ⓪ 시동 직후 "어디로 갈까요?"에 대한 대답 ("하이 조아" 없이, 붙여서 말해도 됨)
         if (System.currentTimeMillis() < destAskUntil && !heard.isEmpty()) {
             String s0 = heard.get(0).trim();
-            String r = after(s0.replace(" ", ""), w);
-            if (r == null) for (String a : JOA_ALIAS) { r = after(s0.replace(" ", ""), a); if (r != null) break; }
+            String r = wakeRest(s0.replace(" ", ""), w, false);
+            if (r == null) { // "좋아 세종 CGV"도 부르는 말 떼기. "좋아" 한 마디는 대답("좋아=그래")이라 그대로 둠
+                String sr0 = shortRest(s0.replace(" ", ""));
+                if (sr0 != null && !sr0.isEmpty()) r = sr0;
+            }
             if (r != null) s0 = r; // "하이 조아 세종 CGV" → "세종CGV"
             if (s0.replaceAll("[\\s.,!?~]", "").length() >= 1) {
                 destAskUntil = 0;
@@ -778,19 +864,11 @@ final class WakeWord {
                 }
             }
         }
-        for (String s0 : heard) {
-            String s = s0.toLowerCase(java.util.Locale.ROOT).replace("hi", "하이").replace("high", "하이");
-            String rest = after(s.replace(" ", ""), w);
-            if (rest == null && w.contains("조아")) {
-                for (String a : JOA_ALIAS) {
-                    String r = after(s.replace(" ", ""), a);
-                    // "하이 조아"만 불러도 인정 (예전엔 뒤에 말이 붙어야만 인정해서 부르기만 하면 무시됐음)
-                    if (r != null) {
-                        rest = r;
-                        break;
-                    }
-                }
-            }
+        for (int hi = 0; hi < heard.size(); hi++) {
+            String s0 = heard.get(hi);
+            String s = s0.toLowerCase(java.util.Locale.ROOT).replace("high", "하이").replace("hi", "하이");
+            // "하이 조아"만 불러도 인정. 짧은 "조아"·"좋아"는 가장 그럴듯한 첫 후보에서만 (아래 후보는 엉뚱한 말이 많음)
+            String rest = wakeRest(s.replace(" ", ""), w, hi == 0);
             if (rest == null) {
                 long nowL = System.currentTimeMillis();
                 if (nowL - lastMissLog > 20_000L) { // 무엇을 들었는지 기록 (못 알아들을 때 원인 찾기용, 20초에 한 줄)

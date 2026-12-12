@@ -316,9 +316,32 @@ public class AutoService extends Service {
         @Override
         public void run() {
             check();
+            keepVoiceAlive();
             handler.postDelayed(this, 4000);
         }
     };
+
+    /** 시동 켜진 동안 '부르는 말 듣기' 서비스가 꺼져 있으면 다시 켬 (예전엔 HUD 화면이 다시 앞에 와야만 켜졌음) */
+    private long lastVoiceTry = 0;
+    private boolean voiceRestartLogged = false;
+
+    private void keepVoiceAlive() {
+        if (!ignOn) {
+            voiceRestartLogged = false;
+            return;
+        }
+        if (VoiceService.running || !getSharedPreferences("hud", MODE_PRIVATE).getBoolean("wake_on", true)) return;
+        long now = System.currentTimeMillis();
+        if (now - lastVoiceTry < 60_000L) return; // 1분에 한 번만 시도
+        if (ignOnAt > 0 && now - ignOnAt < 60_000L) return; // 시동 직후 HUD가 뜨는 중이면 HUD가 켬
+        if (WakeWord.active != null) return;      // HUD 화면이 직접 듣는 중 (둘이 마이크를 다투지 않게)
+        lastVoiceTry = now;
+        if (!voiceRestartLogged) {
+            voiceRestartLogged = true;
+            NavListenerService.log("부르는 말 듣기 서비스가 꺼져 있음 → 다시 켬 (안 되면 아래에 이유가 남음)");
+        }
+        VoiceService.start(this);
+    }
 
     public static void start(Context c) {
         // Android 14+: 블루투스 권한 없이 연결기기 서비스를 시작하면 앱이 강제 종료됨
