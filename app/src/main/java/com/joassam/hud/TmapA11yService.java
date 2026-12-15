@@ -1508,6 +1508,9 @@ public class TmapA11yService extends AccessibilityService {
     // ── 티맵 화면 모드: 뒤집힌 티맵 영상을 덮개 창에 그리기, 녹화 허락 창에서 '앱 하나 → 티맵' 대신 고르기 ──
 
     private android.widget.FrameLayout mirrorBox;
+    /** 티맵 영상(왼쪽 4분의 3)과 속도 칸(오른쪽 4분의 1)을 함께 담아 같이 뒤집는 판 */
+    private android.widget.LinearLayout mirrorStage;
+    private MirrorSpeedPanel mirrorSpeed;
     private android.view.TextureView mirrorView;
     private android.view.Surface mirrorSurface;
     private boolean mirrorAttached = false;
@@ -1581,6 +1584,7 @@ public class TmapA11yService extends AccessibilityService {
         if (!TmapMirror.ready()) return;
         TmapMirror.on = true;
         hideCover();
+        startSplitGps();
         mirrorFrames = mirrorSecs = mirrorFramesTotal = mirrorAway = 0;
         mirrorFpsMin = Integer.MAX_VALUE;
         // 티맵을 앞에 전체 화면으로 (HUD 뒤에서 미니 창이던 티맵이 커짐)
@@ -1600,6 +1604,7 @@ public class TmapA11yService extends AccessibilityService {
         boolean was = TmapMirror.on;
         TmapMirror.on = false;
         handler.removeCallbacks(mirrorTick);
+        stopSplitGps();
         removeMirrorWindow();
         if (mirrorSecs > 0) {
             NavListenerService.log(String.format(java.util.Locale.ROOT, "티맵 화면 끔 (%s): %d초, 평균 %.1f장/초, 가장 낮을 때 %d장/초",
@@ -1663,8 +1668,15 @@ public class TmapA11yService extends AccessibilityService {
                 lp.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
             mirrorBox = new android.widget.FrameLayout(this);
             mirrorBox.setBackgroundColor(android.graphics.Color.BLACK);
+            // 나눠 보기 (조조님 12/15): 왼쪽 4분의 3 티맵(자르지 않고 줄임), 오른쪽 4분의 1 속도
+            mirrorStage = new android.widget.LinearLayout(this);
+            mirrorStage.setOrientation(android.widget.LinearLayout.HORIZONTAL);
+            mirrorBox.addView(mirrorStage, new android.widget.FrameLayout.LayoutParams(-1, -1));
             mirrorView = new android.view.TextureView(this);
-            mirrorBox.addView(mirrorView, new android.widget.FrameLayout.LayoutParams(-1, -1));
+            mirrorStage.addView(mirrorView, new android.widget.LinearLayout.LayoutParams(0, -1, MirrorSplit.MAP_SHARE));
+            mirrorSpeed = new MirrorSpeedPanel(this);
+            mirrorStage.addView(mirrorSpeed, new android.widget.LinearLayout.LayoutParams(0, -1, 1f - MirrorSplit.MAP_SHARE));
+            updateSplitSpeed();
             mirrorView.setSurfaceTextureListener(new android.view.TextureView.SurfaceTextureListener() {
                 @Override
                 public void onSurfaceTextureAvailable(android.graphics.SurfaceTexture st, int w, int h) {
@@ -1693,6 +1705,8 @@ public class TmapA11yService extends AccessibilityService {
         } catch (Throwable t) {
             NavListenerService.log("티맵 화면 덮개 창 오류: " + t.getMessage());
             mirrorBox = null;
+            mirrorStage = null;
+            mirrorSpeed = null;
             mirrorView = null;
             TmapMirror.on = false;
         }
@@ -1731,25 +1745,85 @@ public class TmapA11yService extends AccessibilityService {
             }
         }
         mirrorBox = null;
+        mirrorStage = null;
+        mirrorSpeed = null;
         mirrorView = null;
     }
 
-    /** 티맵 영상을 비율 그대로 화면에 꽉 차게 놓고, HUD와 같은 방향으로 뒤집음 */
+    /** 티맵 영상을 자르지 않고 비율 그대로 티맵 칸에 넣고, 판(영상+속도 칸)을 HUD와 같은 방향으로 뒤집음 */
     private void applyMirrorTransform() {
         if (mirrorView == null) return;
         SharedPreferences sp = getSharedPreferences("hud", MODE_PRIVATE);
-        mirrorView.setScaleX(sp.getBoolean("mirror_h", true) ? -1f : 1f);
-        mirrorView.setScaleY(sp.getBoolean("flip_v", false) ? -1f : 1f);
+        android.view.View flip = mirrorStage != null ? mirrorStage : mirrorView;
+        flip.setScaleX(sp.getBoolean("mirror_h", true) ? -1f : 1f);
+        flip.setScaleY(sp.getBoolean("flip_v", false) ? -1f : 1f);
         int vw = mirrorView.getWidth(), vh = mirrorView.getHeight();
-        int cw = TmapMirror.vdW, ch = TmapMirror.vdH;
-        if (vw <= 0 || vh <= 0 || cw <= 0 || ch <= 0) return;
-        float k = Math.min(vw / (float) cw, vh / (float) ch);
-        float dw = cw * k, dh = ch * k;
+        float[] f = MirrorSplit.fit(vw, vh, TmapMirror.vdW, TmapMirror.vdH);
+        if (f == null) return;
         android.graphics.Matrix m = new android.graphics.Matrix();
-        m.setScale(dw / vw, dh / vh);
-        m.postTranslate((vw - dw) / 2f, (vh - dh) / 2f);
+        m.setScale(f[0] / vw, f[1] / vh);
+        m.postTranslate(f[2], f[3]);
         mirrorView.setTransform(m);
         mirrorView.invalidate();
+    }
+
+    // ── 오른쪽 속도 칸용 GPS (HUD 화면이 꺼져 있어도 속도를 받게 티맵 화면 동안만 따로 들음) ──
+    private android.location.LocationManager splitLm;
+    private volatile float splitKmh = -1f;
+    private volatile long splitKmhAt = 0;
+    private final android.location.LocationListener splitLoc = new android.location.LocationListener() {
+        @Override
+        public void onLocationChanged(android.location.Location loc) {
+            splitKmh = loc.hasSpeed() ? loc.getSpeed() * 3.6f : 0f;
+            splitKmhAt = System.currentTimeMillis();
+            if (mirrorSpeed != null) mirrorSpeed.setKmh(splitKmh);
+        }
+
+        @Override
+        public void onStatusChanged(String p, int s, android.os.Bundle b) {
+        }
+
+        @Override
+        public void onProviderEnabled(String p) {
+        }
+
+        @Override
+        public void onProviderDisabled(String p) {
+        }
+    };
+
+    private void startSplitGps() {
+        if (splitLm != null) return;
+        if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            NavListenerService.log("티맵 화면 속도 칸: 위치 권한이 없어 HUD 쪽 속도만 씀");
+            return;
+        }
+        try {
+            splitLm = (android.location.LocationManager) getSystemService(LOCATION_SERVICE);
+            splitLm.requestLocationUpdates(android.location.LocationManager.GPS_PROVIDER, 500, 0, splitLoc, Looper.getMainLooper());
+        } catch (Throwable t) {
+            splitLm = null;
+            NavListenerService.log("티맵 화면 속도 칸: GPS 받기 실패 " + t.getMessage());
+        }
+    }
+
+    private void stopSplitGps() {
+        if (splitLm == null) return;
+        try {
+            splitLm.removeUpdates(splitLoc);
+        } catch (Throwable ignored) {
+        }
+        splitLm = null;
+    }
+
+    /** 속도 칸 숫자: 내 GPS → 없으면 HUD 화면이 받은 속도 → 둘 다 5초 넘게 없으면 '--' */
+    private void updateSplitSpeed() {
+        if (mirrorSpeed == null) return;
+        long now = System.currentTimeMillis();
+        if (now - splitKmhAt < 5_000L) mirrorSpeed.setKmh(splitKmh);
+        else if (now - HudActivity.lastKmhAt < 5_000L) mirrorSpeed.setKmh(HudActivity.lastKmh);
+        else mirrorSpeed.setKmh(-1f);
     }
 
     /** 1초마다: 그려진 장수 세기, 티맵이 맨 위인지 확인 (전화 등 다른 앱이 오면 덮개를 걷어 가리지 않음) */
@@ -1757,6 +1831,7 @@ public class TmapA11yService extends AccessibilityService {
         @Override
         public void run() {
             if (!TmapMirror.on) return;
+            updateSplitSpeed();
             boolean top = tmapOnTop();
             if (top) {
                 mirrorAway = 0;
