@@ -1508,13 +1508,6 @@ public class TmapA11yService extends AccessibilityService {
     // ── 티맵 화면 모드: 뒤집힌 티맵 영상을 덮개 창에 그리기, 녹화 허락 창에서 '앱 하나 → 티맵' 대신 고르기 ──
 
     private android.widget.FrameLayout mirrorBox;
-    /** 티맵 영상과 속도 배지를 함께 담아 같이 뒤집는 판 */
-    private android.widget.FrameLayout mirrorStage;
-    private SpeedBadge speedBadge;
-    /** 배지 자리 고르기 (지도와 몇 초 겹칠 때만 옮김) */
-    private BadgeSpot badgeSpot = new BadgeSpot();
-    private Bitmap badgeScan;
-    private int[] badgeScanPx;
     private android.view.TextureView mirrorView;
     private android.view.Surface mirrorSurface;
     private boolean mirrorAttached = false;
@@ -1588,7 +1581,6 @@ public class TmapA11yService extends AccessibilityService {
         if (!TmapMirror.ready()) return;
         TmapMirror.on = true;
         hideCover();
-        startBadgeGps();
         mirrorFrames = mirrorSecs = mirrorFramesTotal = mirrorAway = 0;
         mirrorFpsMin = Integer.MAX_VALUE;
         // 티맵을 앞에 전체 화면으로 (HUD 뒤에서 미니 창이던 티맵이 커짐)
@@ -1608,7 +1600,6 @@ public class TmapA11yService extends AccessibilityService {
         boolean was = TmapMirror.on;
         TmapMirror.on = false;
         handler.removeCallbacks(mirrorTick);
-        stopBadgeGps();
         removeMirrorWindow();
         if (mirrorSecs > 0) {
             NavListenerService.log(String.format(java.util.Locale.ROOT, "티맵 화면 끔 (%s): %d초, 평균 %.1f장/초, 가장 낮을 때 %d장/초",
@@ -1672,20 +1663,8 @@ public class TmapA11yService extends AccessibilityService {
                 lp.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
             mirrorBox = new android.widget.FrameLayout(this);
             mirrorBox.setBackgroundColor(android.graphics.Color.BLACK);
-            mirrorStage = new android.widget.FrameLayout(this);
-            mirrorBox.addView(mirrorStage, new android.widget.FrameLayout.LayoutParams(-1, -1));
             mirrorView = new android.view.TextureView(this);
-            mirrorStage.addView(mirrorView, new android.widget.FrameLayout.LayoutParams(-1, -1));
-            // 속도 배지: 기본은 왼쪽, 초록 방향 안내 상자 바로 밑. 겹치면 빈 곳으로 (BadgeSpot).
-            // 자리는 setTranslation으로만 옮김 (레이아웃을 다시 안 해서 영상이 안 끊김)
-            speedBadge = new SpeedBadge(this);
-            badgeSpot = new BadgeSpot();
-            float dp = getResources().getDisplayMetrics().density;
-            android.widget.FrameLayout.LayoutParams blp = new android.widget.FrameLayout.LayoutParams(
-                    Math.round(99 * dp), Math.round(70 * dp), // 처음(76x54) 대비 1.3배, 조조님 요청 (12/15)
-                    android.view.Gravity.TOP | android.view.Gravity.LEFT);
-            mirrorStage.addView(speedBadge, blp);
-            updateSpeedBadge();
+            mirrorBox.addView(mirrorView, new android.widget.FrameLayout.LayoutParams(-1, -1));
             mirrorView.setSurfaceTextureListener(new android.view.TextureView.SurfaceTextureListener() {
                 @Override
                 public void onSurfaceTextureAvailable(android.graphics.SurfaceTexture st, int w, int h) {
@@ -1752,8 +1731,6 @@ public class TmapA11yService extends AccessibilityService {
             }
         }
         mirrorBox = null;
-        mirrorStage = null;
-        speedBadge = null;
         mirrorView = null;
     }
 
@@ -1761,16 +1738,13 @@ public class TmapA11yService extends AccessibilityService {
     private void applyMirrorTransform() {
         if (mirrorView == null) return;
         SharedPreferences sp = getSharedPreferences("hud", MODE_PRIVATE);
-        // 판(영상+속도 배지)을 통째로 뒤집어야 배지도 영상과 같은 자리·같은 방향으로 비침
-        android.view.View flip = mirrorStage != null ? mirrorStage : mirrorView;
-        flip.setScaleX(sp.getBoolean("mirror_h", true) ? -1f : 1f);
-        flip.setScaleY(sp.getBoolean("flip_v", false) ? -1f : 1f);
+        mirrorView.setScaleX(sp.getBoolean("mirror_h", true) ? -1f : 1f);
+        mirrorView.setScaleY(sp.getBoolean("flip_v", false) ? -1f : 1f);
         int vw = mirrorView.getWidth(), vh = mirrorView.getHeight();
         int cw = TmapMirror.vdW, ch = TmapMirror.vdH;
         if (vw <= 0 || vh <= 0 || cw <= 0 || ch <= 0) return;
         float k = Math.min(vw / (float) cw, vh / (float) ch);
         float dw = cw * k, dh = ch * k;
-        placeBadge(badgeSpot.curL, badgeSpot.curT, false);
         android.graphics.Matrix m = new android.graphics.Matrix();
         m.setScale(dw / vw, dh / vh);
         m.postTranslate((vw - dw) / 2f, (vh - dh) / 2f);
@@ -1778,135 +1752,11 @@ public class TmapA11yService extends AccessibilityService {
         mirrorView.invalidate();
     }
 
-    // ── 속도 배지용 GPS (HUD 화면이 꺼져 있어도 속도를 받게 티맵 화면 동안만 따로 들음) ──
-    private android.location.LocationManager badgeLm;
-    private volatile float badgeKmh = -1f;
-    private volatile long badgeKmhAt = 0;
-    private final android.location.LocationListener badgeLoc = new android.location.LocationListener() {
-        @Override
-        public void onLocationChanged(android.location.Location loc) {
-            badgeKmh = loc.hasSpeed() ? loc.getSpeed() * 3.6f : 0f;
-            badgeKmhAt = System.currentTimeMillis();
-            if (speedBadge != null) speedBadge.setKmh(badgeKmh);
-        }
-
-        @Override
-        public void onStatusChanged(String p, int s, android.os.Bundle b) {
-        }
-
-        @Override
-        public void onProviderEnabled(String p) {
-        }
-
-        @Override
-        public void onProviderDisabled(String p) {
-        }
-    };
-
-    private void startBadgeGps() {
-        if (badgeLm != null) return;
-        if (Build.VERSION.SDK_INT >= 23 && checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION)
-                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-            NavListenerService.log("속도 배지: 위치 권한이 없어 HUD 쪽 속도만 씀");
-            return;
-        }
-        try {
-            badgeLm = (android.location.LocationManager) getSystemService(LOCATION_SERVICE);
-            badgeLm.requestLocationUpdates(android.location.LocationManager.GPS_PROVIDER, 500, 0, badgeLoc, Looper.getMainLooper());
-        } catch (Throwable t) {
-            badgeLm = null;
-            NavListenerService.log("속도 배지: GPS 받기 실패 " + t.getMessage());
-        }
-    }
-
-    private void stopBadgeGps() {
-        if (badgeLm == null) return;
-        try {
-            badgeLm.removeUpdates(badgeLoc);
-        } catch (Throwable ignored) {
-        }
-        badgeLm = null;
-    }
-
-    /** 배지 숫자: 내 GPS → 없으면 HUD 화면이 받은 속도 → 둘 다 5초 넘게 없으면 '--' */
-    private void updateSpeedBadge() {
-        if (speedBadge == null) return;
-        long now = System.currentTimeMillis();
-        if (now - badgeKmhAt < 5_000L) speedBadge.setKmh(badgeKmh);
-        else if (now - HudActivity.lastKmhAt < 5_000L) speedBadge.setKmh(HudActivity.lastKmh);
-        else speedBadge.setKmh(-1f);
-    }
-
-    /** 배지 크기 (영상 비율) → {bw, bh, 쓰지 않음, 영상 왼쪽, 영상 위, 영상 폭, 영상 높이} */
-    private float[] badgeGeom() {
-        if (mirrorView == null || speedBadge == null || speedBadge.getLayoutParams() == null) return null;
-        int vw = mirrorView.getWidth(), vh = mirrorView.getHeight();
-        int cw = TmapMirror.vdW, ch = TmapMirror.vdH;
-        if (vw <= 0 || vh <= 0 || cw <= 0 || ch <= 0) return null;
-        float k = Math.min(vw / (float) cw, vh / (float) ch);
-        float dw = cw * k, dh = ch * k, ox = (vw - dw) / 2f, oy = (vh - dh) / 2f;
-        android.view.ViewGroup.LayoutParams lp = speedBadge.getLayoutParams();
-        float pad = 10 * getResources().getDisplayMetrics().density;
-        return new float[]{lp.width / dw, lp.height / dh, pad / dh, ox, oy, dw, dh};
-    }
-
-    /** 배지를 영상 비율 (l, t) 자리로 (fade=true면 천천히 사라졌다 나타남) */
-    private void placeBadge(float l, float t, boolean fade) {
-        float[] g = badgeGeom();
-        if (g == null) return;
-        float tx = g[3] + l * g[5], ty = g[4] + t * g[6];
-        SpeedBadge b = speedBadge;
-        if (!fade) {
-            b.animate().cancel();
-            b.setTranslationX(tx);
-            b.setTranslationY(ty);
-            b.setAlpha(1f);
-            return;
-        }
-        b.animate().cancel();
-        b.animate().alpha(0f).setDuration(300).withEndAction(() -> {
-            b.setTranslationX(tx);
-            b.setTranslationY(ty);
-            b.animate().alpha(1f).setDuration(400).start();
-        }).start();
-    }
-
-    /** 1초에 한 번: 이미 녹화 중인 티맵 그림을 아주 작게(가로 160) 받아 배지 자리마다 겹침을 봄 */
-    private void checkBadgeSpot() {
-        if (speedBadge == null || mirrorView == null || !mirrorAttached || !mirrorView.isAvailable()) return;
-        float[] g = badgeGeom();
-        if (g == null) return;
-        try {
-            int w = 160, h = Math.max(16, Math.round(160f * TmapMirror.vdH / TmapMirror.vdW));
-            if (badgeScan == null || badgeScan.getWidth() != w || badgeScan.getHeight() != h) {
-                badgeScan = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-                badgeScanPx = new int[w * h];
-            }
-            // getBitmap은 setTransform(비율 맞춤)을 빼고 녹화 그림 그대로 줄여 줌 → 영상 비율 좌표와 같음
-            mirrorView.getBitmap(badgeScan);
-            badgeScan.getPixels(badgeScanPx, 0, w, 0, 0, w, h);
-            badgeSpot.load(badgeScanPx, w, h);
-            float fl = badgeSpot.curL, ft = badgeSpot.curT;
-            float[] to = badgeSpot.tick(System.currentTimeMillis(), g[0], g[1]);
-            if (to != null) {
-                NavListenerService.log(String.format(java.util.Locale.ROOT, "속도 배지 자리 옮김 (%.2f, %.2f) → (%.2f, %.2f)%s",
-                        fl, ft, to[0], to[1], badgeSpot.atHome() ? " 기본 자리" : ""));
-                placeBadge(to[0], to[1], true);
-            }
-        } catch (Throwable t) {
-            NavListenerService.log("속도 배지 자리 검사 오류: " + t.getMessage());
-            speedBadgeScanOff = true;
-        }
-    }
-
-    private boolean speedBadgeScanOff = false;
-
     /** 1초마다: 그려진 장수 세기, 티맵이 맨 위인지 확인 (전화 등 다른 앱이 오면 덮개를 걷어 가리지 않음) */
     private final Runnable mirrorTick = new Runnable() {
         @Override
         public void run() {
             if (!TmapMirror.on) return;
-            updateSpeedBadge();
             boolean top = tmapOnTop();
             if (top) {
                 mirrorAway = 0;
@@ -1914,7 +1764,6 @@ public class TmapA11yService extends AccessibilityService {
                     NavListenerService.log("티맵 화면: 티맵이 다시 맨 위 → 덮개 다시 씌움");
                     showMirrorWindow();
                 }
-                if (!speedBadgeScanOff) checkBadgeSpot();
                 int f = mirrorFrames;
                 mirrorFrames = 0;
                 mirrorSecs++;
