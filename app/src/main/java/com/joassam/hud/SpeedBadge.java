@@ -44,9 +44,9 @@ class SpeedBadge extends View {
         float r = h * 0.22f;
         box.set(0, 0, w, h);
         c.drawRoundRect(box, r, r, bg);
-        num.setTextSize(h * 0.58f);
+        num.setTextSize(h * 0.6f);
         unit.setTextSize(h * 0.2f);
-        c.drawText(kmh < 0 ? "--" : String.valueOf(kmh), w / 2f, h * 0.62f, num);
+        c.drawText(kmh < 0 ? "--" : String.valueOf(kmh), w / 2f, h * 0.64f, num);
         c.drawText("km/h", w / 2f, h * 0.9f, unit);
     }
 }
