@@ -145,5 +145,18 @@
             android:name=".CaptureService"
             android:exported="false"
             android:foregroundServiceType="mediaProjection" />
+
+        <!-- 티맵 화면 모드: 화면 녹화(티맵 앱 하나) 허락 받는 투명 화면과 녹화를 붙잡아 두는 서비스 -->
+        <activity
+            android:name=".MirrorConsentActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:showWhenLocked="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <service
+            android:name=".MirrorProjectionService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
     </application>
 </manifest>

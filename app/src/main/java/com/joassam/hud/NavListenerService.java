@@ -300,6 +300,10 @@ public class NavListenerService extends NotificationListenerService {
      */
     static void openHudViaHome(android.content.Context c, String why) {
         if (AutoService.parked()) return; // 시동 꺼진 뒤엔 HUD를 다시 띄우지 않음
+        if (TmapMirror.on) { // 티맵 화면 모드 중엔 저절로 HUD로 바꾸지 않음 (말로 "HUD 화면"이라고 할 때만)
+            log("티맵 화면 중이라 HUD로 안 바꿈: " + why);
+            return;
+        }
         final android.content.Context app = c.getApplicationContext();
         Runnable open = () -> {
             try {

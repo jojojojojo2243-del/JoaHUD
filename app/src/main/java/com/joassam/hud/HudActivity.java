@@ -409,9 +409,10 @@ public class HudActivity extends Activity {
 
     /** 명령어처럼 들리는지 (HUD가 꺼져 있을 때 HUD를 띄울지 판단) */
     static boolean looksLikeCommand(String said) {
-        String s = said.replace(" ", "");
+        String s = said.replace(" ", "").replace("목적지", "목적_");
         return colorByName(s) >= 0 || has(s, "뒤집", "가로", "세로", "반전", "밝게", "어둡게", "크게", "작게", "소리", "볼륨",
-                "경로", "안내", "티맵", "HUD", "허드", "다시시작", "구간", "몇시", "속도", "도움말", "경고", "주차번호", "블루투스", "블투", "정리", "밝기", "틀렸", "날씨");
+                "경로", "안내", "티맵", "HUD", "허드", "다시시작", "구간", "몇시", "속도", "도움말", "경고", "주차번호", "블루투스", "블투", "정리", "밝기", "틀렸", "날씨",
+                "지도화면", "지도보여", "도로화면", "헤드업화면");
     }
 
     /** 목적지 화면 등 다른 화면에서 들은 말도 HUD 명령이면 처리 */
@@ -523,6 +524,38 @@ public class HudActivity extends Activity {
         return -1;
     }
 
+    /**
+     * 티맵 화면 모드 말: "티맵 화면", "티맵 보여줘", "지도 화면" → 뒤집힌 티맵 주행 화면,
+     * "HUD 화면", "티맵 화면 꺼" → HUD로. 해당 없으면 null.
+     * ("티맵 꺼"는 티맵 앱 종료라서 여기서 잡지 않음, "티맵 켜"는 '꺼'와 헷갈려서 안 씀)
+     */
+    private String tmapMirrorCommand(String s) {
+        switch (tmapMirrorIntent(s)) {
+            case 1:
+                if (TmapMirror.on) return "지금 티맵 화면이에요";
+                return TmapMirror.show(this);
+            case 2:
+            case 3:
+                if (!TmapMirror.on) return "지금 HUD 화면이에요";
+                TmapMirror.hide("음성 명령");
+                return "HUD 화면으로 바꿀게요";
+            default:
+                return null;
+        }
+    }
+
+    /** 0 = 해당 없음, 1 = 티맵 화면으로, 2 = HUD 화면으로, 3 = 티맵 화면 끄기(→ HUD). s는 띄어쓰기 뺀 말 */
+    static int tmapMirrorIntent(String s) {
+        String sm = s.replace("목적지", "목적_"); // "목적지도 …"가 지도 명령으로 잡히지 않게
+        boolean off = has(sm, "꺼", "끄", "종료", "닫", "그만", "치워", "없애");
+        boolean hudWord = has(sm, "HUD화면", "허드화면", "헤드업화면", "에이치유디화면", "HUD로바꿔", "허드로바꿔", "헤드업으로바꿔");
+        boolean tmapWord = has(sm, "티맵화면", "티맵보여", "티맵으로바꿔", "티맵모드", "티맵지도", "티맵띄워", "지도화면", "지도보여", "도로화면");
+        if (hudWord && !off) return 2;
+        if (tmapWord && off) return 3;
+        if (tmapWord) return 1;
+        return 0;
+    }
+
     /** 새로 늘린 음성 명령 (밝기·소리 크기·시간·속도·구간 평균·도움말·경고 켜고 끄기·지도 보기) */
     private String voiceCommandMore(String s) {
         android.media.AudioManager am = (android.media.AudioManager) getSystemService(AUDIO_SERVICE);
@@ -534,6 +567,9 @@ public class HudActivity extends Activity {
                 if (m != null && !isFinishing()) say(m);
             });
         }
+        // ── 티맵 화면 모드 (티맵 주행 화면을 뒤집어 앞유리에) ↔ HUD 화면 ──
+        String tm = tmapMirrorCommand(s);
+        if (tm != null) return tm;
         if (has(s, "HUD켜", "HUD보여", "HUD로", "허드켜", "허드보여", "헤드업켜", "헤드업보여", "헤드업으로", "에이치유디켜")) {
             startActivity(new android.content.Intent(this, HudActivity.class)
                     .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK | android.content.Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
@@ -545,7 +581,7 @@ public class HudActivity extends Activity {
         }
         if (has(s, "도움말", "뭐할수", "명령어", "사용법", "뭐라고말", "할수있는")) {
             return "말할 수 있는 명령은, 뒤집어, 가로로, 흰색으로, 글씨 크게, 글씨 작게, 밝게, 어둡게, 밝기 1단계부터 3단계, 소리 크게, 소리 작게, 소리 1단계부터 3단계, 틀렸어, 경로 다시, 목적지 바꿔, "
-                    + "안내 종료, 티맵 꺼, HUD 꺼, 다시 시작, 구간 끝, 몇 시야, 지금 속도, 경고 꺼, 경고 켜, 블루투스 켜, 블루투스 꺼, 정리해 예요. "
+                    + "안내 종료, 티맵 꺼, HUD 꺼, 티맵 화면, HUD 화면, 다시 시작, 구간 끝, 몇 시야, 지금 속도, 경고 꺼, 경고 켜, 블루투스 켜, 블루투스 꺼, 정리해 예요. "
                     + "명령 뒤 20초 동안은 부르는 말 없이 바로 말해도 돼요"
                     + (Brain.enabled(this) ? ". 그 밖의 말은 AI가 알아들어요" : "");
         }
@@ -651,7 +687,7 @@ public class HudActivity extends Activity {
             "뒤집어", "가로로", "세로로", "좌우반전", "상하반전", "색바꿔", "흰색", "초록색", "하늘색", "노란색", "주황색",
             "글씨크게", "글씨작게", "밝게", "어둡게", "소리크게", "소리작게", "HUD꺼", "다시시작", "경로다시", "목적지바꿔",
             "안내종료", "티맵꺼", "구간끝", "몇시야", "지금속도", "구간평균", "도움말", "경고꺼", "경고켜",
-            "블루투스켜", "블루투스꺼", "정리해"};
+            "블루투스켜", "블루투스꺼", "정리해", "티맵화면", "티맵보여줘", "HUD화면"};
 
     private static String canon(String s) {
         if (s.length() > 8) return s;
@@ -864,6 +900,8 @@ public class HudActivity extends Activity {
     protected void onResume() {
         super.onResume();
         visible = true;
+        // HUD가 앞에 오면 티맵 화면 덮개는 걷음 (앞에 있는 화면 하나만 보이게)
+        if (TmapMirror.on) TmapA11yService.hideTmapMirror("HUD 화면이 앞에 옴", false);
         // "조아야" 듣기: 가능하면 HUD 밖(티맵·홈 화면)에서도 듣는 서비스로, 안 되면 HUD 화면에서만
         if (AutoService.ignOnAt > 0) { // 시동 뒤 HUD가 뜨기까지 걸린 시간 (느리다는 말 확인용)
             NavListenerService.log(String.format(java.util.Locale.ROOT, "HUD 화면 뜸 (시동 후 %.1f초)",

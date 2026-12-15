@@ -129,6 +129,7 @@ public class TmapA11yService extends AccessibilityService {
         if (a == null) return;
         a.handler.post(() -> {
             a.hideCover();
+            if (TmapMirror.on) a.mirrorOff("정리해", false);
             DestActivity.closeIfOpen();
             NavListenerService.log("화면 정리 → HUD만 남김");
             a.handler.postDelayed(() -> {
@@ -158,7 +159,7 @@ public class TmapA11yService extends AccessibilityService {
         }
         // ② 꼬인 화면 (단순 모드에선 저절로 안 함 — "조아야 정리해"로)
         if (AutoService.simple(this)) return;
-        boolean odd = AutoService.ignOn && !AutoService.parked() && guiding()
+        boolean odd = AutoService.ignOn && !AutoService.parked() && guiding() && !TmapMirror.on && !TmapMirror.consentPending()
                 && !HudActivity.visible && !DestActivity.visible && !MainActivity.visible && !ParkActivity.visible
                 && !TMAP.equals(fgPkg) && now > autoStartUntil && now > selfTmapUntil && AutoService.carState == 0;
         if (!odd) {
@@ -456,6 +457,7 @@ public class TmapA11yService extends AccessibilityService {
     private boolean mayReturnToHud() {
         long now = System.currentTimeMillis();
         return guiding() && !AutoService.parked() && now > autoStartUntil && now > selfTmapUntil
+                && !TmapMirror.on && !TmapMirror.consentPending()
                 && !HudActivity.visible && !DestActivity.visible && !MainActivity.visible && !ParkActivity.visible
                 && AutoService.carState == 0 && !AutoService.simple(this)
                 && getSharedPreferences("hud", MODE_PRIVATE).getBoolean("tmap_back_hud", true);
@@ -501,7 +503,7 @@ public class TmapA11yService extends AccessibilityService {
     }
 
     private void checkHomeIdle() {
-        if (!AutoService.ignOn || AutoService.parked()
+        if (!AutoService.ignOn || AutoService.parked() || TmapMirror.on || TmapMirror.consentPending()
                 || HudActivity.visible || DestActivity.visible || MainActivity.visible || ParkActivity.visible
                 || !getSharedPreferences("hud", MODE_PRIVATE).getBoolean("home_back_hud", true)) {
             homeSince = 0;
@@ -602,6 +604,12 @@ public class TmapA11yService extends AccessibilityService {
     }
 
     private void tick() {
+        if (TmapMirror.consentPending()) {
+            try {
+                clickMirrorConsent();
+            } catch (Throwable ignored) {
+            }
+        }
         checkTmapIdle();
         checkHomeIdle();
         closeTmapPopups();
@@ -1495,5 +1503,415 @@ public class TmapA11yService extends AccessibilityService {
             q -= 15;
         }
         return out;
+    }
+
+    // ── 티맵 화면 모드: 뒤집힌 티맵 영상을 덮개 창에 그리기, 녹화 허락 창에서 '앱 하나 → 티맵' 대신 고르기 ──
+
+    private android.widget.FrameLayout mirrorBox;
+    private android.view.TextureView mirrorView;
+    private android.view.Surface mirrorSurface;
+    private boolean mirrorAttached = false;
+    private int mirrorFrames = 0, mirrorSecs = 0, mirrorFramesTotal = 0, mirrorFpsMin = Integer.MAX_VALUE, mirrorAway = 0;
+    private long lastTmapRelaunch = 0;
+
+    /** 녹화 준비됨 → 티맵 화면을 기다리던 중이면 띄움 */
+    static void mirrorReady() {
+        TmapA11yService a = instance;
+        if (a == null) return;
+        a.handler.post(() -> {
+            if (!TmapMirror.singleAppPicked) {
+                // 전체 화면 녹화면 덮개 창까지 다시 찍혀 영상이 겹겹이 됨 → 띄우지 않고 녹화도 끔
+                NavListenerService.log("티맵 화면: '앱 하나 → 티맵'으로 고른 녹화가 아님 → 녹화 끔");
+                TmapMirror.pendingShow = false;
+                a.stopService(new android.content.Intent(a, MirrorProjectionService.class));
+                HudActivity.announce(a, "티맵 앱 하나만 녹화하도록 고르지 못해서 티맵 화면을 못 띄웠어요");
+                return;
+            }
+            if (!TmapMirror.pendingShow) return;
+            TmapMirror.pendingShow = false;
+            a.mirrorOn();
+            HudActivity.announce(a, "티맵 화면으로 바꿨어요");
+        });
+    }
+
+    /** 녹화 크기가 바뀜 → 그리는 비율 다시 맞춤 */
+    static void mirrorResized() {
+        TmapA11yService a = instance;
+        if (a == null) return;
+        a.handler.post(() -> {
+            if (a.mirrorView == null) return;
+            android.graphics.SurfaceTexture st = a.mirrorView.getSurfaceTexture();
+            if (st != null) st.setDefaultBufferSize(TmapMirror.vdW, TmapMirror.vdH);
+            a.applyMirrorTransform();
+        });
+    }
+
+    /** 녹화가 끝남 → 티맵 화면 중이면 닫고 HUD로 */
+    static void mirrorGone() {
+        TmapA11yService a = instance;
+        if (a == null) {
+            TmapMirror.on = false;
+            return;
+        }
+        a.handler.post(() -> {
+            if (TmapMirror.on) a.mirrorOff("화면 녹화 끝남", true);
+        });
+    }
+
+    static void showTmapMirror() {
+        TmapA11yService a = instance;
+        if (a != null) a.handler.post(a::mirrorOn);
+    }
+
+    static void hideTmapMirror(String why) {
+        hideTmapMirror(why, true);
+    }
+
+    /** openHud=false: HUD가 이미 앞에 온 경우(덮개만 걷음) */
+    static void hideTmapMirror(String why, boolean openHud) {
+        TmapA11yService a = instance;
+        if (a == null) {
+            TmapMirror.on = false;
+            return;
+        }
+        a.handler.post(() -> a.mirrorOff(why, openHud));
+    }
+
+    private void mirrorOn() {
+        if (!TmapMirror.ready()) return;
+        TmapMirror.on = true;
+        hideCover();
+        mirrorFrames = mirrorSecs = mirrorFramesTotal = mirrorAway = 0;
+        mirrorFpsMin = Integer.MAX_VALUE;
+        // 티맵을 앞에 전체 화면으로 (HUD 뒤에서 미니 창이던 티맵이 커짐)
+        if (!tmapOnTop()) openTmapFront();
+        handler.removeCallbacks(mirrorTick);
+        handler.postDelayed(() -> {
+            if (!TmapMirror.on) return;
+            showMirrorWindow();
+            handler.postDelayed(mirrorTick, 1000);
+        }, 700);
+        NavListenerService.log("티맵 화면 켬: 녹화 " + TmapMirror.vdW + "x" + TmapMirror.vdH
+                + ", 좌우 " + (getSharedPreferences("hud", MODE_PRIVATE).getBoolean("mirror_h", true) ? "반전" : "그대로")
+                + ", 위아래 " + (getSharedPreferences("hud", MODE_PRIVATE).getBoolean("flip_v", false) ? "반전" : "그대로"));
+    }
+
+    private void mirrorOff(String why, boolean openHud) {
+        boolean was = TmapMirror.on;
+        TmapMirror.on = false;
+        handler.removeCallbacks(mirrorTick);
+        removeMirrorWindow();
+        if (mirrorSecs > 0) {
+            NavListenerService.log(String.format(java.util.Locale.ROOT, "티맵 화면 끔 (%s): %d초, 평균 %.1f장/초, 가장 낮을 때 %d장/초",
+                    why, mirrorSecs, mirrorFramesTotal / (float) mirrorSecs, mirrorFpsMin == Integer.MAX_VALUE ? 0 : mirrorFpsMin));
+        } else if (was) {
+            NavListenerService.log("티맵 화면 끔 (" + why + ")");
+        }
+        mirrorSecs = 0;
+        // 홈 → HUD 순서로 돌아가야 티맵 미니 창이 생겨 HUD 안내판이 계속 나옴
+        if (was && openHud) NavListenerService.openHudViaHome(this, "티맵 화면 → HUD 화면 (" + why + ")");
+    }
+
+    private void openTmapFront() {
+        android.content.Intent t = getPackageManager().getLaunchIntentForPackage(TMAP);
+        if (t == null) return;
+        lastTmapRelaunch = System.currentTimeMillis();
+        selfTmapUntil = lastTmapRelaunch + 5000;
+        try {
+            startActivity(t.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (Throwable e) {
+            NavListenerService.log("티맵 화면: 티맵 열기 실패 " + e.getMessage());
+        }
+    }
+
+    /** 맨 위 앱 창이 티맵인지 (전화 화면 같은 다른 앱이 위에 오면 false) */
+    private boolean tmapOnTop() {
+        try {
+            for (AccessibilityWindowInfo w : getWindows()) { // 위에 있는 창부터
+                if (w.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                AccessibilityNodeInfo root = w.getRoot();
+                CharSequence pk = root != null ? root.getPackageName() : null;
+                if (pk == null) continue;
+                if (getPackageName().contentEquals(pk)) return false; // HUD가 위
+                return TMAP.contentEquals(pk) && tmapFull();
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private void showMirrorWindow() {
+        if (mirrorBox != null) {
+            attachMirror();
+            return;
+        }
+        try {
+            android.view.WindowManager wm = (android.view.WindowManager) getSystemService(WINDOW_SERVICE);
+            android.view.WindowManager.LayoutParams lp = new android.view.WindowManager.LayoutParams(
+                    android.view.WindowManager.LayoutParams.MATCH_PARENT,
+                    android.view.WindowManager.LayoutParams.MATCH_PARENT,
+                    android.view.WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                            | android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                            | android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                            | android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                            | android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                            | android.view.WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED,
+                    android.graphics.PixelFormat.OPAQUE);
+            lp.gravity = android.view.Gravity.TOP | android.view.Gravity.LEFT;
+            if (Build.VERSION.SDK_INT >= 30)
+                lp.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+            mirrorBox = new android.widget.FrameLayout(this);
+            mirrorBox.setBackgroundColor(android.graphics.Color.BLACK);
+            mirrorView = new android.view.TextureView(this);
+            mirrorBox.addView(mirrorView, new android.widget.FrameLayout.LayoutParams(-1, -1));
+            mirrorView.setSurfaceTextureListener(new android.view.TextureView.SurfaceTextureListener() {
+                @Override
+                public void onSurfaceTextureAvailable(android.graphics.SurfaceTexture st, int w, int h) {
+                    attachMirror();
+                }
+
+                @Override
+                public void onSurfaceTextureSizeChanged(android.graphics.SurfaceTexture st, int w, int h) {
+                    applyMirrorTransform();
+                }
+
+                @Override
+                public boolean onSurfaceTextureDestroyed(android.graphics.SurfaceTexture st) {
+                    TmapMirror.setSurface(null);
+                    releaseMirrorSurface();
+                    return true;
+                }
+
+                @Override
+                public void onSurfaceTextureUpdated(android.graphics.SurfaceTexture st) {
+                    mirrorFrames++; // 실제로 그려진 장수
+                }
+            });
+            mirrorView.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> applyMirrorTransform());
+            wm.addView(mirrorBox, lp);
+        } catch (Throwable t) {
+            NavListenerService.log("티맵 화면 덮개 창 오류: " + t.getMessage());
+            mirrorBox = null;
+            mirrorView = null;
+            TmapMirror.on = false;
+        }
+    }
+
+    private void attachMirror() {
+        if (!TmapMirror.ready() || mirrorView == null || !mirrorView.isAvailable()) return;
+        android.graphics.SurfaceTexture st = mirrorView.getSurfaceTexture();
+        if (st == null) return;
+        st.setDefaultBufferSize(TmapMirror.vdW, TmapMirror.vdH);
+        releaseMirrorSurface();
+        mirrorSurface = new android.view.Surface(st);
+        TmapMirror.setSurface(mirrorSurface);
+        mirrorAttached = true;
+        applyMirrorTransform();
+    }
+
+    private void releaseMirrorSurface() {
+        mirrorAttached = false;
+        if (mirrorSurface != null) {
+            try {
+                mirrorSurface.release();
+            } catch (Throwable ignored) {
+            }
+            mirrorSurface = null;
+        }
+    }
+
+    private void removeMirrorWindow() {
+        TmapMirror.setSurface(null); // 녹화는 유지, 그리기만 멈춤 (발열 줄이기)
+        releaseMirrorSurface();
+        if (mirrorBox != null) {
+            try {
+                ((android.view.WindowManager) getSystemService(WINDOW_SERVICE)).removeView(mirrorBox);
+            } catch (Throwable ignored) {
+            }
+        }
+        mirrorBox = null;
+        mirrorView = null;
+    }
+
+    /** 티맵 영상을 비율 그대로 화면에 꽉 차게 놓고, HUD와 같은 방향으로 뒤집음 */
+    private void applyMirrorTransform() {
+        if (mirrorView == null) return;
+        SharedPreferences sp = getSharedPreferences("hud", MODE_PRIVATE);
+        mirrorView.setScaleX(sp.getBoolean("mirror_h", true) ? -1f : 1f);
+        mirrorView.setScaleY(sp.getBoolean("flip_v", false) ? -1f : 1f);
+        int vw = mirrorView.getWidth(), vh = mirrorView.getHeight();
+        int cw = TmapMirror.vdW, ch = TmapMirror.vdH;
+        if (vw <= 0 || vh <= 0 || cw <= 0 || ch <= 0) return;
+        float k = Math.min(vw / (float) cw, vh / (float) ch);
+        float dw = cw * k, dh = ch * k;
+        android.graphics.Matrix m = new android.graphics.Matrix();
+        m.setScale(dw / vw, dh / vh);
+        m.postTranslate((vw - dw) / 2f, (vh - dh) / 2f);
+        mirrorView.setTransform(m);
+        mirrorView.invalidate();
+    }
+
+    /** 1초마다: 그려진 장수 세기, 티맵이 맨 위인지 확인 (전화 등 다른 앱이 오면 덮개를 걷어 가리지 않음) */
+    private final Runnable mirrorTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!TmapMirror.on) return;
+            boolean top = tmapOnTop();
+            if (top) {
+                mirrorAway = 0;
+                if (mirrorBox == null) {
+                    NavListenerService.log("티맵 화면: 티맵이 다시 맨 위 → 덮개 다시 씌움");
+                    showMirrorWindow();
+                }
+                int f = mirrorFrames;
+                mirrorFrames = 0;
+                mirrorSecs++;
+                mirrorFramesTotal += f;
+                if (mirrorSecs > 2) mirrorFpsMin = Math.min(mirrorFpsMin, f); // 처음 2초는 시작 중이라 뺌
+                if (mirrorSecs % 30 == 0) {
+                    NavListenerService.log(String.format(java.util.Locale.ROOT, "티맵 화면 %d초: 평균 %.1f장/초, 가장 낮을 때 %d장/초, 녹화 %dx%d",
+                            mirrorSecs, mirrorFramesTotal / (float) mirrorSecs, mirrorFpsMin == Integer.MAX_VALUE ? 0 : mirrorFpsMin,
+                            TmapMirror.vdW, TmapMirror.vdH));
+                }
+            } else {
+                mirrorFrames = 0;
+                mirrorAway++;
+                if (mirrorAway == 2 && mirrorBox != null) {
+                    // 다른 앱(전화 화면 등)이 위에 옴 → 덮개를 걷어서 그 화면이 보이게
+                    NavListenerService.log("티맵 화면: 티맵이 맨 위가 아님(" + fgPkg + ") → 덮개 잠깐 걷음");
+                    removeMirrorWindow();
+                }
+                // 우리 앱이 띄운 화면 없이 홈 화면만 남으면 티맵을 다시 앞으로 (30초에 한 번까지)
+                long now = System.currentTimeMillis();
+                if (mirrorAway >= 3 && isHomePkg(fgPkg) && now - lastTmapRelaunch > 30_000L) {
+                    NavListenerService.log("티맵 화면: 홈 화면으로 나감 → 티맵 다시 앞으로");
+                    openTmapFront();
+                }
+            }
+            handler.postDelayed(this, 1000);
+        }
+    };
+
+    // 녹화 허락 창 대신 누르기 (우리 앱이 방금 띄운 창에서, 20초 안에서만)
+    private long mirrorConsentSeen = 0, mirrorConsentClickAt = 0, mirrorDialogSince = 0;
+    private boolean mirrorConsentLogged = false, mirrorSingleClicked = false, mirrorFullOpened = false, mirrorSingleChosen = false,
+            mirrorPickerLogged = false, mirrorGaveUp = false;
+    private static final String[] SINGLE_WORDS = {"앱 1개", "앱 한 개", "앱 하나", "한 개의 앱", "하나의 앱", "1개의 앱", "단일 앱", "특정 앱", "single app"};
+    private static final String[] FULL_WORDS = {"전체 화면", "화면 전체", "entire screen"};
+    private static final String[] NEXT_WORDS = {"다음", "Next"};
+    private static final String[] MIRROR_START_WORDS = {"지금 시작", "시작", "공유 시작", "녹화 시작", "시작하기", "화면 공유", "Start"};
+
+    private void clickMirrorConsent() {
+        long now = System.currentTimeMillis();
+        if (mirrorConsentSeen != TmapMirror.consentUntil) { // 새 요청 → 상태 초기화
+            mirrorConsentSeen = TmapMirror.consentUntil;
+            mirrorConsentLogged = mirrorSingleClicked = mirrorFullOpened = mirrorSingleChosen = mirrorPickerLogged = mirrorGaveUp = false;
+            mirrorDialogSince = 0;
+        }
+        if (mirrorGaveUp || now - mirrorConsentClickAt < 700) return;
+        for (AccessibilityWindowInfo w : getWindows()) {
+            AccessibilityNodeInfo root = w.getRoot();
+            if (root == null || root.getPackageName() == null) continue;
+            String pk = root.getPackageName().toString();
+            if (pk.equals(TMAP) || pk.equals(getPackageName())) continue;
+            if (!pk.contains("systemui") && !pk.equals("android") && !pk.contains("intentresolver")) continue; // 허락 창은 시스템 화면
+            StringBuilder sb = new StringBuilder();
+            mirrorText(root, sb, 0);
+            String all = sb.toString();
+            // ② 앱 고르는 화면: '앱 하나'를 고른 뒤에만, 티맵을 눌러 고름
+            if (mirrorSingleChosen) {
+                AccessibilityNodeInfo tm = mirrorFind(root, new String[]{"TMAP", "티맵"}, false);
+                if (tm != null) {
+                    if (!mirrorPickerLogged) {
+                        mirrorPickerLogged = true;
+                        NavListenerService.log("티맵 화면: 앱 고르는 화면 내용 " + all);
+                    }
+                    if (mirrorClick(tm)) {
+                        mirrorConsentClickAt = now;
+                        TmapMirror.singleAppPicked = true;
+                        NavListenerService.log("티맵 화면: 앱 고르는 화면에서 티맵 누름");
+                        return;
+                    }
+                }
+            }
+            boolean dialog = all.contains("녹화") || all.contains("공유") || all.contains("전송") || all.contains("캐스트")
+                    || all.contains("조아 HUD") || all.contains("record") || all.contains("share");
+            if (!dialog) continue;
+            if (mirrorDialogSince == 0) mirrorDialogSince = now;
+            if (!mirrorConsentLogged) {
+                mirrorConsentLogged = true;
+                NavListenerService.log("티맵 화면: 녹화 허락 창 내용 " + all);
+            }
+            AccessibilityNodeInfo single = mirrorFind(root, SINGLE_WORDS, false);
+            AccessibilityNodeInfo full = mirrorFind(root, FULL_WORDS, false);
+            if (single != null && (full == null || mirrorSingleClicked)) {
+                // '앱 하나'가 골라진 상태 → [다음]/[시작]
+                AccessibilityNodeInfo b = mirrorFind(root, NEXT_WORDS, true);
+                if (b == null) b = mirrorFind(root, MIRROR_START_WORDS, true);
+                if (b != null && mirrorClick(b)) {
+                    mirrorSingleChosen = true;
+                    mirrorConsentClickAt = now;
+                    NavListenerService.log("티맵 화면: 허락 창 '앱 하나' 상태에서 [" + b.getText() + "] 누름");
+                    return;
+                }
+            }
+            if (single != null && !mirrorSingleClicked) {
+                if (mirrorClick(single)) {
+                    mirrorSingleClicked = true;
+                    mirrorConsentClickAt = now;
+                    NavListenerService.log("티맵 화면: 허락 창에서 '앱 하나' 고름");
+                    return;
+                }
+            }
+            if (single == null && full != null && !mirrorFullOpened) {
+                // 고르는 칸이 '전체 화면'으로 닫혀 있음 → 펼쳐서 '앱 하나'가 보이게
+                if (mirrorClick(full)) {
+                    mirrorFullOpened = true;
+                    mirrorConsentClickAt = now;
+                    NavListenerService.log("티맵 화면: 허락 창 고르는 칸 펼침");
+                    return;
+                }
+            }
+            if (single == null && !mirrorSingleChosen && now - mirrorDialogSince > 5000) {
+                // 이 폰 허락 창에 '앱 하나'가 없음 → 전체 화면 녹화는 덮개가 다시 찍혀 못 씀 → 취소
+                mirrorGaveUp = true;
+                AccessibilityNodeInfo c = mirrorFind(root, new String[]{"취소", "Cancel"}, true);
+                if (c != null) mirrorClick(c);
+                NavListenerService.log("티맵 화면: 허락 창에 '앱 하나'가 없어서 취소함");
+                TmapMirror.pendingShow = false;
+                HudActivity.announce(this, "이 폰 녹화 허락 창에 앱 하나만 고르는 칸이 없어서 티맵 화면을 못 띄워요");
+                return;
+            }
+        }
+    }
+
+    private void mirrorText(AccessibilityNodeInfo n, StringBuilder sb, int depth) {
+        if (n == null || depth > 14 || sb.length() > 600) return;
+        CharSequence t = n.getText() != null ? n.getText() : n.getContentDescription();
+        if (t != null && t.toString().trim().length() > 0) sb.append('[').append(t.toString().trim()).append(']');
+        for (int i = 0; i < n.getChildCount(); i++) mirrorText(n.getChild(i), sb, depth + 1);
+    }
+
+    /** exact: 띄어쓰기 빼고 글자가 같은 것만, 아니면 포함 (대소문자 무시) */
+    private static AccessibilityNodeInfo mirrorFind(AccessibilityNodeInfo root, String[] words, boolean exact) {
+        for (String word : words) {
+            List<AccessibilityNodeInfo> q = root.findAccessibilityNodeInfosByText(word);
+            if (q == null) continue;
+            String b = word.replace(" ", "").toLowerCase(java.util.Locale.ROOT);
+            for (AccessibilityNodeInfo n : q) {
+                CharSequence t = n.getText() != null ? n.getText() : n.getContentDescription();
+                if (t == null) continue;
+                String a = t.toString().replace(" ", "").toLowerCase(java.util.Locale.ROOT);
+                if (exact ? a.equals(b) : a.contains(b)) return n;
+            }
+        }
+        return null;
+    }
+
+    private static boolean mirrorClick(AccessibilityNodeInfo n) {
+        AccessibilityNodeInfo c = n;
+        for (int i = 0; i < 5 && c != null && !c.isClickable(); i++) c = c.getParent();
+        return c != null && c.isEnabled() && c.performAction(AccessibilityNodeInfo.ACTION_CLICK);
     }
 }
