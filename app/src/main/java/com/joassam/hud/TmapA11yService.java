@@ -1676,7 +1676,7 @@ public class TmapA11yService extends AccessibilityService {
             speedBadge = new SpeedBadge(this);
             float dp = getResources().getDisplayMetrics().density;
             android.widget.FrameLayout.LayoutParams blp = new android.widget.FrameLayout.LayoutParams(
-                    Math.round(114 * dp), Math.round(80 * dp), // 조조님 요청으로 1.5배 (12/15)
+                    Math.round(99 * dp), Math.round(70 * dp), // 처음(76x54) 대비 1.3배, 조조님 요청 (12/15)
                     android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL);
             mirrorStage.addView(speedBadge, blp);
             updateSpeedBadge();
@@ -1767,8 +1767,7 @@ public class TmapA11yService extends AccessibilityService {
         // 배지를 영상 안쪽 위에 붙임 (영상 위아래 검은 띠에 걸리지 않게)
         if (speedBadge != null && speedBadge.getLayoutParams() instanceof android.widget.FrameLayout.LayoutParams) {
             android.widget.FrameLayout.LayoutParams blp = (android.widget.FrameLayout.LayoutParams) speedBadge.getLayoutParams();
-            // 배지가 커져서 위 여백을 줄여 티맵의 큰 회전 화살표(화면 위에서 약 4분의 1 지점부터)와 덜 겹치게
-            int top = Math.round((vh - dh) / 2f + 6 * getResources().getDisplayMetrics().density);
+            int top = Math.round((vh - dh) / 2f + 10 * getResources().getDisplayMetrics().density);
             if (blp.topMargin != top) {
                 blp.topMargin = top;
                 speedBadge.setLayoutParams(blp);
