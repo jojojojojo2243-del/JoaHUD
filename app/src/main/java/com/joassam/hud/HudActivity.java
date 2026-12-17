@@ -231,6 +231,7 @@ public class HudActivity extends Activity {
         }
         prefs.edit().putInt("orient_mode", o).putInt("orient_exact", exact).apply();
         applyOrientation();
+        TmapA11yService.reapplyMirrorOrient(); // 티맵 화면 모드에도 같은 방향 고정
         if (!quiet) android.widget.Toast.makeText(this, "화면 방향: " + name, android.widget.Toast.LENGTH_SHORT).show();
     }
 
@@ -418,8 +419,25 @@ public class HudActivity extends Activity {
     /** 목적지 화면 등 다른 화면에서 들은 말도 HUD 명령이면 처리 */
     static boolean command(String said) {
         HudActivity a = current != null ? current.get() : null;
-        if (a == null || a.isFinishing()) return false;
+        if (a == null || a.isFinishing()) return orientWithoutHud(said);
         return a.voiceCommand(said);
+    }
+
+    /** HUD 화면이 없을 때(티맵 화면 모드 등)도 "가로 고정/세로 고정/자동 회전"은 되게 */
+    private static boolean orientWithoutHud(String said) {
+        android.content.Context c = TmapA11yService.instance;
+        if (c == null || said == null) return false;
+        String s = said.replace(" ", "");
+        int o = has(s, "가로고정", "가로로고정", "가로화면", "가로모드") ? 1
+                : has(s, "세로고정", "세로로고정", "세로화면", "세로모드") ? 2
+                : has(s, "자동회전", "회전자동", "고정풀") ? 0 : -1;
+        if (o < 0) return false;
+        int exact = o == 1 ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                : o == 2 ? android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT : -1;
+        c.getSharedPreferences("hud", MODE_PRIVATE).edit().putInt("orient_mode", o).putInt("orient_exact", exact).apply();
+        TmapA11yService.reapplyMirrorOrient();
+        announce(c, o == 1 ? "가로로 고정했어요" : o == 2 ? "세로로 고정했어요" : "자동 회전으로 바꿨어요");
+        return true;
     }
 
     /** HUD를 띄우거나(이미 떠 있으면 그대로) 소리로 알림 — 운전 중엔 화면을 못 보니 말로 */
@@ -763,7 +781,7 @@ public class HudActivity extends Activity {
         } else if (has(s, "세로고정", "세로로", "세로화면", "세로모드")) {
             setOrient(2);
             cmd = "세로로 고정했어요";
-        } else if (has(s, "자동회전", "자동으로돌", "회전자동")) {
+        } else if (has(s, "자동회전", "자동으로돌", "회전자동", "고정풀")) {
             setOrient(0);
             cmd = "자동 회전으로 바꿨어요";
         } else if (has(s, "뒤집어", "뒤집기", "거꾸로", "180도", "반대로돌", "돌려")) {

@@ -1508,7 +1508,7 @@ public class TmapA11yService extends AccessibilityService {
     // ── 티맵 화면 모드: 뒤집힌 티맵 영상을 덮개 창에 그리기, 녹화 허락 창에서 '앱 하나 → 티맵' 대신 고르기 ──
 
     private android.widget.FrameLayout mirrorBox;
-    /** 티맵 영상(왼쪽 4분의 3)과 속도 칸(오른쪽 4분의 1)을 함께 담아 같이 뒤집는 판 */
+    /** 티맵 영상(왼쪽 6분의 5)과 속도 칸(오른쪽 6분의 1)을 함께 담아 같이 뒤집는 판 */
     private android.widget.LinearLayout mirrorStage;
     private MirrorSpeedPanel mirrorSpeed;
     private android.view.TextureView mirrorView;
@@ -1516,6 +1516,40 @@ public class TmapA11yService extends AccessibilityService {
     private boolean mirrorAttached = false;
     private int mirrorFrames = 0, mirrorSecs = 0, mirrorFramesTotal = 0, mirrorFpsMin = Integer.MAX_VALUE, mirrorAway = 0;
     private long lastTmapRelaunch = 0;
+
+    private android.view.WindowManager.LayoutParams mirrorLp;
+
+    /**
+     * 티맵 화면 모드의 화면 방향: HUD에서 "가로 고정"/"세로 고정"한 정확한 방향을 그대로 씀.
+     * 자동 회전이면 티맵 화면 모드는 가로(센서로 정·역방향만)로 둠 — 나눠 보기가 가로 화면용이라서.
+     */
+    static int mirrorOrient(android.content.Context c) {
+        android.content.SharedPreferences p = c.getSharedPreferences("hud", MODE_PRIVATE);
+        int o = p.getInt("orient_mode", 0);
+        int exact = p.getInt("orient_exact", -1);
+        boolean land = exact == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                || exact == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE;
+        boolean port = exact == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT || exact == 9;
+        if ((o == 1 && land) || (o == 2 && port)) return exact;
+        if (o == 2) return android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT;
+        return android.content.pm.ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE;
+    }
+
+    /** "가로 고정"/"세로 고정"/"자동 회전"을 말하면: 티맵 화면 중이면 바로 그 방향으로 */
+    static void reapplyMirrorOrient() {
+        TmapA11yService a = instance;
+        if (a == null) return;
+        a.handler.post(() -> {
+            if (a.mirrorBox == null || a.mirrorLp == null) return;
+            try {
+                a.mirrorLp.screenOrientation = mirrorOrient(a);
+                ((android.view.WindowManager) a.getSystemService(WINDOW_SERVICE)).updateViewLayout(a.mirrorBox, a.mirrorLp);
+                NavListenerService.log("티맵 화면 방향 다시 맞춤");
+            } catch (Throwable t) {
+                NavListenerService.log("티맵 화면 방향 바꾸기 실패: " + t.getMessage());
+            }
+        });
+    }
 
     /** 녹화 준비됨 → 티맵 화면을 기다리던 중이면 띄움 */
     static void mirrorReady() {
@@ -1666,9 +1700,12 @@ public class TmapA11yService extends AccessibilityService {
             lp.gravity = android.view.Gravity.TOP | android.view.Gravity.LEFT;
             if (Build.VERSION.SDK_INT >= 30)
                 lp.layoutInDisplayCutoutMode = android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
+            // 티맵 화면 방향 고정: 덮개 창이 화면 방향을 정하면 그 아래 티맵도 같이 돌아감 (갑자기 세로로 바뀌던 문제)
+            lp.screenOrientation = mirrorOrient(this);
+            mirrorLp = lp;
             mirrorBox = new android.widget.FrameLayout(this);
             mirrorBox.setBackgroundColor(android.graphics.Color.BLACK);
-            // 나눠 보기 (조조님 12/15): 왼쪽 4분의 3 티맵(자르지 않고 줄임), 오른쪽 4분의 1 속도
+            // 나눠 보기: 왼쪽 6분의 5 티맵(자르지 않고 줄임), 오른쪽 6분의 1 속도 (조조님 12/17 5대1)
             mirrorStage = new android.widget.LinearLayout(this);
             mirrorStage.setOrientation(android.widget.LinearLayout.HORIZONTAL);
             mirrorBox.addView(mirrorStage, new android.widget.FrameLayout.LayoutParams(-1, -1));
