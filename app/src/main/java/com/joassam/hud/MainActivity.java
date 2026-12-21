@@ -322,6 +322,43 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    private void askKakaoKey() {
+        EditText in = new EditText(this);
+        in.setHint("카카오 REST API 키 붙여넣기");
+        in.setText(Kakao.key(this));
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("장소 이름 검색 (카카오, 무료)")
+                .setMessage("\"대전 삼체\", \"세종 CGV\"처럼 가게·건물 이름으로 말해도 찾게 해요.\n\n"
+                        + "1. developers.kakao.com 에 카카오 계정으로 로그인\n2. [내 애플리케이션] → [애플리케이션 추가]\n"
+                        + "3. 앱 관리 → [카카오맵] → 사용 설정 ON\n4. [앱 키]의 REST API 키를 복사해서 여기에 붙여넣기\n\n"
+                        + "카카오로 보내는 것: 검색어와 지금 위치(가까운 곳부터 찾으려고). 찾은 결과는 폰에 저장하지 않아요.")
+                .setView(in)
+                .setPositiveButton("저장", (dlg, w) -> {
+                    String k = in.getText().toString().trim();
+                    p.edit().putString("kakao_key", k).apply();
+                    if (k.isEmpty()) {
+                        NavListenerService.log("카카오 장소 검색 꺼짐 (키 없음)");
+                        recreate();
+                        return;
+                    }
+                    Toast.makeText(this, "키 확인 중… (서울역 검색 시험)", Toast.LENGTH_SHORT).show();
+                    new Thread(() -> {
+                        double[] ll = Kakao.find(this, "서울역", null);
+                        String r = ll != null ? "카카오 키 정상 ✓ (시험: " + Kakao.lastName + ")"
+                                : "카카오 키 확인 실패 — 고급 설정의 기록(로그)에 이유가 나와요";
+                        NavListenerService.log(r);
+                        runOnUiThread(() -> {
+                            Toast.makeText(this, r, Toast.LENGTH_LONG).show();
+                            recreate();
+                        });
+                    }).start();
+                })
+                .setNeutralButton("카카오 개발자 사이트 열기", (dlg, w) ->
+                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://developers.kakao.com/console/app"))))
+                .setNegativeButton("취소", null)
+                .show();
+    }
+
     private void askPubKey() {
         EditText in = new EditText(this);
         in.setHint("공공데이터 인증키(Decoding 또는 Encoding) 붙여넣기");
@@ -405,6 +442,9 @@ public class MainActivity extends Activity {
         Button aiBtn = button(Brain.key(this).isEmpty() ? "AI 두뇌 켜기 (제미나이 키 입력, 무료)" : "AI 두뇌: 켜짐 (키 변경)");
         aiBtn.setOnClickListener(v -> askGeminiKey());
         advanced.addView(aiBtn);
+        Button kakaoBtn = button(Kakao.key(this).isEmpty() ? "장소 이름 검색 켜기 (카카오 키 입력, 무료)" : "장소 이름 검색: 켜짐 (카카오 키 변경)");
+        kakaoBtn.setOnClickListener(v -> askKakaoKey());
+        advanced.addView(kakaoBtn);
         Button pubBtn = button("단속카메라 공공데이터 키 입력/변경");
         pubBtn.setOnClickListener(v -> askPubKey());
         advanced.addView(pubBtn);

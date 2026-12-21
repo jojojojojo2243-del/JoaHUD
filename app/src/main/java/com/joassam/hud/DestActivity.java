@@ -678,7 +678,15 @@ public class DestActivity extends Activity {
         status.setText("🔎 '" + dest2 + "'" + (addr.equals(dest2) ? "" : " (" + addr + ")") + " 찾는 중…");
         new Thread(() -> {
             double[] ll = findLL(this, addr);
-            runOnUiThread(() -> openTmap(addr.equals(dest2) ? dest2 : addr, dest2, ll));
+            final String found = Kakao.lastName, foundAddr = Kakao.lastAddr;
+            runOnUiThread(() -> {
+                if (ll != null && !found.isEmpty()) {
+                    // 엉뚱한 곳으로 가지 않게 찾은 이름·주소를 보여 줌
+                    status.setText("📍 " + found + (foundAddr.isEmpty() || foundAddr.equals(found) ? "" : "\n" + foundAddr));
+                    Toast.makeText(this, found + (foundAddr.isEmpty() ? "" : " · " + foundAddr) + " (으)로 안내해요", Toast.LENGTH_LONG).show();
+                }
+                openTmap(addr.equals(dest2) ? dest2 : addr, found.isEmpty() ? dest2 : found, ll);
+            });
         }).start();
     }
 
@@ -687,6 +695,11 @@ public class DestActivity extends Activity {
      *            ② 휴대폰 내장 주소 검색 ③ 오픈스트리트맵 주소 검색(무료, 키 없음)
      */
     static double[] findLL(android.content.Context c, String q) {
+        return findLL(c, q, true);
+    }
+
+    /** useKakao=false: 자주 가는 곳 미리 저장용(카카오 결과는 저장하면 안 되므로 내장·오픈스트리트맵만) */
+    static double[] findLL(android.content.Context c, String q, boolean useKakao) {
         SharedPreferences p = c.getSharedPreferences("hud", MODE_PRIVATE);
         String key = "ll:" + q.replaceAll("\\s+", " ").trim();
         String saved = p.getString(key, "");
@@ -696,6 +709,12 @@ public class DestActivity extends Activity {
                 return new double[]{Double.parseDouble(a[0]), Double.parseDouble(a[1])};
             } catch (Exception ignored) {
             }
+        }
+        // 카카오 장소 검색(키가 있을 때) — 가게·건물 이름을 가장 잘 찾음. 카카오 정책상 결과는 저장하지 않음
+        Kakao.lastName = "";
+        if (useKakao && !Kakao.key(c).isEmpty()) {
+            double[] k = Kakao.find(c, q, here(c));
+            if (k != null) return k;
         }
         double[] ll = geocode(c, q);
         boolean approx = false;
@@ -719,6 +738,18 @@ public class DestActivity extends Activity {
         }
         if (ll != null && !approx) p.edit().putString(key, String.format(Locale.ROOT, "%.6f,%.6f", ll[0], ll[1])).apply();
         return ll;
+    }
+
+    /** 지금 위치(마지막으로 알던 위치) [위도, 경도] — 없으면 null */
+    static double[] here(android.content.Context c) {
+        try {
+            android.location.LocationManager lm = (android.location.LocationManager) c.getSystemService(LOCATION_SERVICE);
+            android.location.Location h = lm.getLastKnownLocation(android.location.LocationManager.GPS_PROVIDER);
+            if (h == null) h = lm.getLastKnownLocation(android.location.LocationManager.NETWORK_PROVIDER);
+            if (h != null) return new double[]{h.getLatitude(), h.getLongitude()};
+        } catch (SecurityException ignored) {
+        }
+        return null;
     }
 
     /** 오픈스트리트맵(Nominatim) 주소 검색 — 휴대폰 내장 검색이 안 될 때 */
@@ -933,7 +964,7 @@ public class DestActivity extends Activity {
                     already++;
                     continue;
                 }
-                double[] ll = findLL(c, f[1]);
+                double[] ll = findLL(c, f[1], false);
                 if (ll != null) ok++;
                 else fail++;
                 try {
