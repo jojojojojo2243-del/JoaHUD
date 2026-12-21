@@ -526,6 +526,18 @@ final class WakeWord {
                 again(500);
                 return;
             }
+            // 대답을 기다리는데 폰 안 인식기가 소리는 들었지만 못 알아들으면(7) → 남은 대답 시간 동안 구글 인식기로
+            // (폰 안 인식기는 "삼체" 같은 가게 이름에 약함. 대답 시간이 끝나면 다시 폰 안 인식기로 돌아옴)
+            if (e == SpeechRecognizer.ERROR_NO_MATCH && onDevice && waitingAnswer()) {
+                long until = Math.max(askedUntil, destAskUntil) + 15_000L;
+                onDeviceRestUntil = until;
+                NavListenerService.log("폰 안 인식기가 대답을 못 알아들음 → 대답은 구글 인식기로 다시 듣기");
+                try { sr.cancel(); sr.destroy(); } catch (Exception ignored) { }
+                sr = null;
+                micAliveAt = System.currentTimeMillis();
+                again(300);
+                return;
+            }
             if (e == SpeechRecognizer.ERROR_NO_MATCH || e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
                 micAliveAt = System.currentTimeMillis();
                 clientErrs = 0;
