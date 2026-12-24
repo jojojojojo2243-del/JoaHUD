@@ -1319,6 +1319,37 @@ public class TmapA11yService extends AccessibilityService {
         return r.length() > 300 ? r.substring(0, 300) + "…]" : r;
     }
 
+    /** 길안내가 안 시작될 때 원인 확인용: 지금 티맵 화면에 보이는 글자(버튼 아닌 것도) — 강제 종료 전에 남김 */
+    static String tmapScreenText() {
+        TmapA11yService s = instance;
+        if (s == null) return "(접근성 꺼짐)";
+        StringBuilder b = new StringBuilder();
+        boolean any = false;
+        try {
+            for (AccessibilityWindowInfo w : s.getWindows()) {
+                AccessibilityNodeInfo root = w.getRoot();
+                if (root == null || root.getPackageName() == null || !TMAP.contentEquals(root.getPackageName())) continue;
+                any = true;
+                dumpText(root, b, 0);
+            }
+        } catch (Throwable ignored) {
+        }
+        if (!any) return "(티맵 창이 화면에 없음)";
+        String r = b.toString().trim();
+        if (r.isEmpty()) return "(티맵 글자를 못 읽음)";
+        return r.length() > 400 ? r.substring(0, 400) + "…" : r;
+    }
+
+    private static void dumpText(AccessibilityNodeInfo n, StringBuilder b, int depth) {
+        if (n == null || depth > 30 || b.length() > 420) return;
+        CharSequence t = n.getText() != null ? n.getText() : n.getContentDescription();
+        if (t != null) {
+            String v = t.toString().replaceAll("\\s+", " ").trim();
+            if (!v.isEmpty() && v.length() <= 30) b.append(n.isClickable() ? "[" + v + "]" : v).append(" / ");
+        }
+        for (int i = 0; i < n.getChildCount(); i++) dumpText(n.getChild(i), b, depth + 1);
+    }
+
     private void collectButtons(AccessibilityNodeInfo n, StringBuilder b, int depth) {
         if (n == null || depth > 25 || b.length() > 320) return;
         CharSequence t = n.getText() != null ? n.getText() : n.getContentDescription();

@@ -878,6 +878,7 @@ public class DestActivity extends Activity {
                 wdCheck = null;
                 // 오래 붙잡지 않음: 티맵을 강제로 끄고 바로 HUD로 돌아가 소리로 알림 (다시 부르면 됨)
                 NavListenerService.log("'" + label + "' 길안내가 시작되지 않음 → 티맵 강제 종료하고 HUD로");
+                NavListenerService.log("그때 티맵 화면 글자: " + TmapA11yService.tmapScreenText());
                 TmapA11yService.forceCloseTmap("목적지 '" + label + "' 길안내 못 함");
                 wd.postDelayed(() -> HudActivity.announce(app,
                         "목적지를 못 찾았어요. 하이 조아 하고 다시 말씀해 주세요"), 1800);
