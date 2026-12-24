@@ -88,11 +88,15 @@ public class AutoService extends Service {
             if (Intent.ACTION_POWER_CONNECTED.equals(i.getAction())) {
                 lastPowerOn = System.currentTimeMillis();
                 handler.removeCallbacks(confirmOff); // 잠깐 빠졌다 다시 꽂힘
-                // 메인폰 핫스팟이 붙을 시간을 조금 기다렸다가 판단
-                handler.postDelayed(AutoService.this::onPowerOn, 8000);
+                // 2초 뒤 바로 판단 (예전: 무조건 8초 기다림). 차 와이파이를 등록했는데 아직 안 붙었으면
+                // onPowerOn에서 2초마다 다시 보며 최대 약 20초까지 기다림 → 빨리 붙으면 빨리 켜지고, 늦게 붙어도 안 놓침
+                ssidTries = 0;
+                handler.removeCallbacks(powerOnRun);
+                handler.postDelayed(powerOnRun, 2000);
             } else if (Intent.ACTION_POWER_DISCONNECTED.equals(i.getAction())) {
                 // 시동 꺼짐은 3초 만에 처리 (케이블만 빠진 경우는 차가 움직이는 중이면 아래에서 걸러냄)
                 handler.removeCallbacks(confirmOff);
+                handler.removeCallbacks(powerOnRun);
                 offTries = 0;
                 unplugAt = System.currentTimeMillis();
                 NavListenerService.log("충전 끊김 감지");
@@ -100,6 +104,9 @@ public class AutoService extends Service {
             }
         }
     };
+
+    private int ssidTries = 0;
+    private final Runnable powerOnRun = this::onPowerOn;
 
     private int offTries = 0;
     private long unplugAt = 0;
@@ -137,9 +144,14 @@ public class AutoService extends Service {
         if (!ssid.isEmpty()) {
             String now = currentSsid();
             if (!ssid.equals(now)) {
+                if (ssidTries++ < 9) {               // 핫스팟이 붙는 중일 수 있음 → 2초 뒤 다시 (최대 약 20초)
+                    handler.postDelayed(powerOnRun, 2000);
+                    return;
+                }
                 NavListenerService.log("충전 시작 — 차 와이파이(" + ssid + ") 아님(" + now + ") → 시동으로 안 봄");
                 return;
             }
+            if (ssidTries > 0) NavListenerService.log("차 와이파이 연결 확인 (" + (2 + ssidTries * 2) + "초)");
         }
         ignOn = true;
         offAt = 0;
