@@ -311,6 +311,10 @@ final class WakeWord {
     private volatile long selfCancelAt = 0;
     /** 이번 듣기에서 말소리 시작을 감지했는지 / 폰 안 인식기가 말소리를 못 알아들은 횟수 */
     private volatile boolean speechBegan = false;
+    /** 이번 듣기 중간에 들은 글자 (끝에 못 알아들음이 와도 살리려고) */
+    private volatile String lastPartial = "";
+    /** 이 시각까지는 인터넷이 안 돼서 구글 인식기도 오프라인 모델로 */
+    private volatile long netFailUntil = 0;
     private int odMiss = 0;
     private long odMissSince = 0;
     private long musicWaitSince = 0;
@@ -430,10 +434,13 @@ final class WakeWord {
                     .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
                     .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                     .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true) // 폰 안에서 처리(데이터·열 절약), 안 되면 자동으로 온라인
+                    // 구글 인식기에 '오프라인 먼저'를 켜 두면 폰에 받아 둔 작은 모델로 들어서 "하이 좋아" 같은 짧은 말만 되고
+                    // 그 뒤 "대전역 가자" 같은 대답은 '못 알아들음(7)'만 계속 남 (12/26 기록) → 구글 인식기는 온라인으로 정확하게
+                    .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, onDevice || System.currentTimeMillis() < netFailUntil)
                     .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L);
             if (!onDevice) musicMute(true);
             speechBegan = false;
+            lastPartial = "";
             sr.cancel();
             sr.startListening(i);
             h.removeCallbacks(quietRestart);
@@ -483,13 +490,20 @@ final class WakeWord {
 
         @Override
         public void onPartialResults(Bundle b) {
-            // 부르는 말이 들리는 순간 바로 반응하지 않고, 끝까지 들은 뒤(onResults) 판단
+            // 부르는 말이 들리는 순간 바로 반응하지 않고, 끝까지 들은 뒤(onResults) 판단.
+            // 다만 중간에 들은 글자는 적어 둠 → 끝에 '못 알아들음(7)'이 와도 중간 글자로 대답을 살림
+            try {
+                ArrayList<String> pr = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                if (pr != null && !pr.isEmpty() && pr.get(0) != null && pr.get(0).trim().length() >= 2) lastPartial = pr.get(0).trim();
+            } catch (Exception ignored) {
+            }
         }
 
         @Override
         public void onResults(Bundle b) {
             alive();
             odMiss = 0;
+            lastPartial = "";
             micAliveAt = System.currentTimeMillis();
             clientErrs = 0;
             errors = 0;
@@ -514,6 +528,25 @@ final class WakeWord {
             // 앱이 일부러 멈춘(cancel) 직후 오는 오류 5는 고장이 아님 → 인식기를 부수고 새로 만들지 않음
             // (예전엔 이걸 고장으로 보고 매번 새로 만들어서 다시 듣기까지 1~3초씩 귀가 막혔음)
             if (e == SpeechRecognizer.ERROR_CLIENT && nowE - selfCancelAt < 1500) return;
+            // 끝에 못 알아들었다고 해도 중간에 들은 글자가 있으면 그걸로 판단 (앱 자기 목소리는 빼고)
+            String part = lastPartial;
+            lastPartial = "";
+            if ((e == SpeechRecognizer.ERROR_NO_MATCH || e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) && !part.isEmpty()
+                    && nowE > ttsUntil + 1200 && !isEcho(part)) {
+                NavListenerService.log("끝에 못 알아들음(" + e + ") → 중간에 들은 말로 판단: \"" + part + "\"");
+                ArrayList<String> one = new ArrayList<>();
+                one.add(part);
+                micAliveAt = nowE;
+                if (check(one)) return;
+                again(200);
+                return;
+            }
+            // 인터넷(핫스팟)이 끊겨 구글 온라인이 안 되면 1분 동안은 폰에 받아 둔 모델로라도 들음
+            if (!onDevice && (e == SpeechRecognizer.ERROR_NETWORK || e == SpeechRecognizer.ERROR_NETWORK_TIMEOUT
+                    || e == SpeechRecognizer.ERROR_SERVER) && nowE > netFailUntil) {
+                netFailUntil = nowE + 60_000L;
+                NavListenerService.log("인터넷 연결이 안 돼서(오류 " + e + ") 1분 동안 폰에 받아 둔 모델로 듣기");
+            }
             if (waitingAnswer()) // 대답을 기다리는 중엔 모든 실패를 기록 (못 알아들은 원인 찾기용)
                 NavListenerService.log("대답 못 들음: " + (e == SpeechRecognizer.ERROR_NO_MATCH ? "말을 못 알아들음(7)"
                         : e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ? "말소리가 없었음(6)" : "인식 오류 " + e));
