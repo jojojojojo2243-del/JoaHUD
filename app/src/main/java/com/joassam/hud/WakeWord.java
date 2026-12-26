@@ -906,7 +906,9 @@ final class WakeWord {
         // ① 이어서 대화하는 중: 부르는 말 없이 바로 명령·질문
         if (System.currentTimeMillis() < followUntil && !heard.isEmpty()) {
             String s0 = heard.get(0).trim();
-            if (!s0.isEmpty() && after(s0.replace(" ", ""), w) == null) {
+            // "하이 좋아"처럼 다시 부른 말은 이어지는 대화가 아님 → 아래 부르는 말 처리로 (예전엔 AI에게 "아이 좋아"를 물어봄)
+            if (!s0.isEmpty() && wakeRest(s0.toLowerCase(java.util.Locale.ROOT).replace("high", "하이").replace("hi", "하이")
+                    .replaceAll("[\\s.,!?~·]", ""), w, true) == null) {
                 boolean asked = System.currentTimeMillis() < askedUntil;
                 askedUntil = 0;
                 NavListenerService.log("이어서 들음: \"" + s0 + "\"");
