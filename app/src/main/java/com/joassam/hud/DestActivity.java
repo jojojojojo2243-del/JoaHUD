@@ -493,6 +493,7 @@ public class DestActivity extends Activity {
     protected void onResume() {
         super.onResume();
         visible = true;
+        WakeWord.yieldMic(); // 쉬지 않고 듣는 귀가 마이크를 비켜 줌
         cur = new java.lang.ref.WeakReference<>(this);
     }
 

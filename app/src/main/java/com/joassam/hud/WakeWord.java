@@ -31,6 +31,11 @@ final class WakeWord {
     private boolean hot = false;
     private int errors = 0;
     private int savedSystemVol = -1;
+    /** 쉬지 않고 듣는 귀 (자료를 받아 둔 뒤부터). 부르는 말은 이걸로, 대답만 구글 인식기로 */
+    private Ear ear;
+    private boolean earSaid = false;
+    private int earFails = 0;
+    private long earRestUntil = 0;
     /** 폰 안 인식기(소리 없음)를 쓰는 중인지. 안 되면 구글 인식기로 바꾸고 기억함 */
     private boolean onDevice = false;
     private static boolean onDeviceFailed = false;
@@ -105,6 +110,7 @@ final class WakeWord {
         stallH.removeCallbacks(stallCheck);
         stallH.postDelayed(stallCheck, 30_000L);
         errors = 0;
+        EarModel.fetch(act); // 없으면 받기 시작 (받는 동안은 예전 방식으로 들음)
         muteBeep(true);
         h.postDelayed(this::listen, 1500);
         h.postDelayed(monitor, 1500);
@@ -113,6 +119,7 @@ final class WakeWord {
     void stop() {
         if (active == this) active = null;
         on = false;
+        if (ear != null) ear.stop();
         stallH.removeCallbacks(stallCheck);
         try {
             if (tts != null) tts.shutdown();
@@ -166,7 +173,7 @@ final class WakeWord {
      * 티맵 안내 음성(0.3초 넘게 이어지는 소리)이나 앱 음성 답이 나올 때만 켬. 짧은 '띵'은 묻힘.
      */
     private boolean steady() {
-        return on && !onDevice && act.getSharedPreferences("hud", Activity.MODE_PRIVATE).getBoolean("ding_block", true);
+        return on && !onDevice && !earOn() && act.getSharedPreferences("hud", Activity.MODE_PRIVATE).getBoolean("ding_block", true);
     }
 
     /** 앱이 음성으로 답하는 동안(ms) 미디어 소리를 켜 둠 */
@@ -264,6 +271,84 @@ final class WakeWord {
         if (mute && !steady()) h.postDelayed(unmuteMusic, 2500); // 무슨 일이 있어도 2.5초 뒤엔 다시 켬
     }
 
+    private boolean earOn() {
+        return ear != null && ear.running();
+    }
+
+    /** 지금 새 귀로 들을 때인가: 자료가 있고, 대답을 기다리는 중이 아님 */
+    private boolean earTime() {
+        long n = System.currentTimeMillis();
+        return !Ear.broken && n > earRestUntil && !waitingAnswer() && n > followUntil && EarModel.ready(act);
+    }
+
+    /** 목적지 화면 등이 마이크를 써야 할 때 바로 비켜 줌 */
+    static void yieldMic() {
+        WakeWord w = active;
+        if (w != null && w.ear != null) w.ear.stop();
+    }
+
+    private void startEar() {
+        if (sr != null) {
+            selfCancelAt = System.currentTimeMillis();
+            try { sr.cancel(); sr.destroy(); } catch (Exception ignored) { }
+            sr = null;
+        }
+        h.removeCallbacks(quietRestart);
+        h.removeCallbacks(settled);
+        if (ear == null) ear = new Ear(act, new Ear.Listener() {
+            @Override
+            public void heard(String text) {
+                if (on) earHeard(text);
+            }
+
+            @Override
+            public void failed(String why) {
+                if (!on) return;
+                micErrAt = System.currentTimeMillis();
+                earFails++;
+                earRestUntil = micErrAt + (earFails >= 3 ? 180_000L : 5_000L);
+                NavListenerService.log("새 듣기 엔진 멈춤(" + why + ") → " + (earFails >= 3 ? "3분 동안 예전 방식으로 듣기" : "잠깐 뒤 다시"));
+                if (earFails >= 3) earFails = 0;
+                again(300);
+            }
+        });
+        ear.start();
+        musicMute(false); // 띵 소리가 없으니 미디어 소리를 끌 필요가 없음
+        if (!earSaid) {
+            earSaid = true;
+            NavListenerService.log("부르는 말: 쉬지 않고 듣는 새 엔진으로 듣기 (띵 소리 없음)");
+        }
+    }
+
+    /** 새 귀가 한 마디를 받아 적음 */
+    private void earHeard(String text) {
+        long n = System.currentTimeMillis();
+        micAliveAt = n;
+        earFails = 0;
+        if (n < replyUntil + 300 || isEcho(text)) return; // 앱 자기 목소리
+        ArrayList<String> one = new ArrayList<>();
+        one.add(callPart(text));
+        check(one); // 부르는 말이 아니면 귀는 그대로 계속 들음
+    }
+
+    /** 다른 말(티맵 안내 등) 뒤에 바로 이어 불렀을 때: "…안내합니다 하이 좋아 집으로" → "하이 좋아 집으로" */
+    static String callPart(String text) {
+        String t = text.trim();
+        // 새 엔진이 소음 속에서 "하이 조아"를 이렇게 받아 적음 (한국어 음성에 소음을 섞어 돌려 보고 모은 것)
+        java.util.regex.Matcher a = EAR_START.matcher(t);
+        if (a.find()) return "하이 좋아 " + t.substring(a.end()).trim();
+        java.util.regex.Matcher m = EAR_MID.matcher(t);
+        int at = -1;
+        while (m.find()) at = m.end();
+        return at > 0 ? "하이 좋아 " + t.substring(at).trim() : t;
+    }
+
+    private static final String EAR_JOA = "[\\s.,!?]*(조아|좋아|조와|좋와|죠아|조화|조하|조안|초와|초아|좋으|조$)(?!\\s*[요하서해보졌지라도다는은])[\\s.,!?]*";
+    private static final java.util.regex.Pattern EAR_START = java.util.regex.Pattern.compile(
+            "^(하이|하의|하희|화이|바이|파이|타이|다희|헤이|하긴|사이|희|이|의)" + EAR_JOA);
+    /** 다른 말 뒤에 이어 부른 경우는 또렷한 것만 */
+    private static final java.util.regex.Pattern EAR_MID = java.util.regex.Pattern.compile("(하이|화이)" + EAR_JOA);
+
     /** 부른 뒤 대답을 기다리는 중 ("네" 다음, "어디로 갈까요?" 다음) */
     private boolean waitingAnswer() {
         long n = System.currentTimeMillis();
@@ -306,6 +391,7 @@ final class WakeWord {
     };
 
     private Runnable quietRestartRef() { return quietRestart; }
+    private final Runnable listenAgain = this::listen;
 
     /**
      * 받아 적은 글자가 이만큼(ms) 그대로면 말이 끝난 것으로 봄.
@@ -313,7 +399,10 @@ final class WakeWord {
      * 이미 받아 적은 "하이 좋아"까지 기록 없이 버렸음 (모형 시험: 소음 속에서 100번 불러 0번 대답) → 직접 끝을 판단
      */
     private static final long SETTLE_MS = 1100;
-    private final Runnable settled = () -> usePartial("소음 때문에 끝을 못 찾음");
+    private final Runnable settled = () -> {
+        // "하이" 하고 잠깐 쉰 것일 수 있음 → 두 글자 이하는 아직 자르지 않음
+        if (this.lastPartial.replace(" ", "").length() > 2) usePartial("소음 때문에 끝을 못 찾음");
+    };
 
     /** 중간에 받아 적은 글자로 판단. 글자가 있어서 처리했으면(다시 듣기까지 예약) true */
     private boolean usePartial(String why) {
@@ -394,13 +483,23 @@ final class WakeWord {
     private void listen() {
         if (!on) return;
         alive();
+        if (earOn()) {
+            long quiet = System.currentTimeMillis() - ear.aliveAt;
+            // 자료를 처음 읽는 데 몇 초 걸릴 수 있어 15초까지 봐 줌
+            if (quiet > 15_000L) {
+                NavListenerService.log("새 듣기 엔진에 소리가 안 들어옴 → 다시 시작");
+                ear.stop();
+            } else if (quiet < 2_000L) micAliveAt = System.currentTimeMillis();
+        }
         // 앱이 말하는 중("네" 등)엔 끝날 때까지 기다렸다가 들음
         if (System.currentTimeMillis() < replyUntil || (tts != null && ttsReady && tts.isSpeaking())) {
+            if (ear != null) ear.stop();
             again(250);
             return;
         }
         // 목적지 화면이 마이크를 쓰는 중이면 비켜 줌
         if (DestActivity.visible) {
+            if (ear != null) ear.stop();
             if (sr != null) {
                 try { sr.cancel(); sr.destroy(); } catch (Exception ignored) { }
                 sr = null;
@@ -412,6 +511,7 @@ final class WakeWord {
         // 시동 꺼짐(주차) 중엔 쉼
         // 시동 꺼진 뒤엔 쉼 — 단, HUD 화면을 직접 띄워 둔 동안은 들음 (집에서 시험할 때 등)
         if (AutoService.parked() && !HudActivity.visible) {
+            if (ear != null) ear.stop();
             status = "주차 중이라 쉼";
             h.postDelayed(this::listen, 10_000);
             return;
@@ -429,11 +529,21 @@ final class WakeWord {
             speak("폰이 너무 뜨거워서 잠깐 못 들어요");
         }
         if (hot) {
+            if (ear != null) ear.stop();
             status = "폰이 뜨거워 쉬는 중 (" + t + "℃)";
             h.postDelayed(this::listen, 30_000);
             return;
         }
-        // ── 계속 듣는 귀 (모델이 있으면): 끊기는 틈 없이 듣고, 티맵이 앞에 있어도 들음 ──
+        // ── 계속 듣는 귀 (자료가 있으면): 끊기는 틈 없이 듣고, 티맵이 말하는 중에도 들음 ──
+        if (earTime()) {
+            if (!earOn()) startEar();
+            status = "'하이 조아' 쉬지 않고 듣는 중";
+            musicWaitSince = 0;
+            h.removeCallbacks(listenAgain);
+            h.postDelayed(listenAgain, 1000); // 대답 들을 때·목적지 화면·주차가 되면 비켜 주려고 1초마다 봄
+            return;
+        }
+        if (ear != null) ear.stop();
 
         // 대답을 기다리는 중엔 소리가 나도 기다리지 않고 바로 들음
         // (예전: "네" 뒤에 미디어 소리가 남아 있으면 최대 15초 기다려서, 그 사이 말한 "○○ 가자"를 놓침)
@@ -777,6 +887,7 @@ final class WakeWord {
         spoke(msg);
         replyUntil = ttsUntil;
         musicMute(false); // '띵' 막으려 꺼 둔 미디어 소리를 먼저 켜야 대답이 들림
+        if (ear != null) ear.stop();
         if (sr != null) { // 대답하는 동안 인식기는 멈춤 (띠리링·자기 목소리 듣기 방지)
             selfCancelAt = System.currentTimeMillis();
             try { sr.cancel(); } catch (Exception ignored) { }

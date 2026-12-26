@@ -153,7 +153,7 @@ public class AutoService extends Service {
             }
             if (ssidTries > 0) NavListenerService.log("차 와이파이 연결 확인 (" + (2 + ssidTries * 2) + "초)");
         }
-        ignOn = true;
+        setIgn(true);
         offAt = 0;
         NavListenerService.log("🔑 시동 켜짐(충전 시작)");
         updateNoti("🚗 운행 중");
@@ -177,8 +177,11 @@ public class AutoService extends Service {
     }
 
     private void onPowerOff() {
-        if (!ignOn) return;
-        ignOn = false;
+        // 앱이 운전 중 다시 켜져서(업데이트 등) 시동 켜짐을 잊었어도, HUD나 듣기가 남아 있으면 끄는 처리는 꼭 함
+        // (예전엔 여기서 조용히 끝나서 시동을 꺼도 화면이 안 꺼졌음)
+        if (!ignOn && !HudActivity.visible && !VoiceService.running && !TmapMirror.on) return;
+        if (!ignOn) NavListenerService.log("시동 켜짐을 잊은 상태였지만 HUD가 남아 있어서 끔");
+        setIgn(false);
         offAt = System.currentTimeMillis();
         NavListenerService.log("🔑 시동 꺼짐(충전 끊김" + (unplugAt > 0 ? ", " + (System.currentTimeMillis() - unplugAt) / 1000 + "초 만에 처리" : "") + ")");
         updateNoti("대기 중 — 시동을 기다립니다");
@@ -186,6 +189,25 @@ public class AutoService extends Service {
         if (NavListenerService.tmapGuiding()) DestActivity.saveResume(this);
         driveDnd(false);
         showPark();
+    }
+
+    /** 시동 상태를 바꾸고 폰에도 적어 둠 (앱이 다시 켜져도 잊지 않게) */
+    private void setIgn(boolean on) {
+        ignOn = on;
+        getSharedPreferences("hud", MODE_PRIVATE).edit().putLong("ign_on_at", on ? System.currentTimeMillis() : 0).apply();
+    }
+
+    /** 앱이 다시 켜졌을 때: 켜지기 전에 시동이 걸려 있었고(12시간 안) 아직 충전 중이면 '운행 중'으로 되살림 */
+    private void restoreIgn() {
+        if (ignOn) return;
+        long at = getSharedPreferences("hud", MODE_PRIVATE).getLong("ign_on_at", 0);
+        if (at == 0) return;
+        if (isCharging() && System.currentTimeMillis() - at < 12 * 3600_000L) {
+            ignOn = true;
+            offAt = 0;
+            updateNoti("🚗 운행 중");
+            NavListenerService.log("앱이 다시 켜짐 → 충전 중이라 '운행 중' 이어 감");
+        } else setIgn(false);
     }
 
     private void showPark() {
@@ -392,12 +414,14 @@ public class AutoService extends Service {
             pf.addAction(Intent.ACTION_POWER_DISCONNECTED);
             registerReceiver(powerReceiver, pf);
             initPan();
+            restoreIgn();
             handler.post(poll);
         }
         return START_STICKY;
     }
 
     private long lastUpdateCheck = 0;
+    private long lastEarTry = 0;
 
     private void check() {
         A11yGuard.ensure(this);   // 안내판 읽기가 꺼지면 바로 다시 켬
@@ -419,6 +443,12 @@ public class AutoService extends Service {
         }
         // 단속카메라 공공데이터: 주차 중 인터넷 되면 일주일마다 자동 업데이트
         if (st == 0 && !ignOn && hasInternet()) Alerts.maybeUpdate(this);
+        // 새 듣기 엔진 자료(처음 한 번): 받다가 끊겼으면 10분마다 이어서 받음
+        if (now - lastEarTry > 10 * 60_000L && hasInternet() && !EarModel.ready(this)
+                && getSharedPreferences("hud", MODE_PRIVATE).getBoolean("wake_on", true)) {
+            lastEarTry = now;
+            EarModel.fetch(this);
+        }
         carState = st;
         boolean connected = st != 0;
         if (connected && !wasConnected) onCarConnected();
@@ -464,7 +494,7 @@ public class AutoService extends Service {
         NavListenerService.log("안드로이드 오토 해제됨");
         SharedPreferences p = getSharedPreferences("hud", MODE_PRIVATE);
         if (p.getBoolean("auto_close", true)) HudActivity.closeIfOpen();
-        ignOn = false;
+        setIgn(false);
         showPark();
         // 시동 끄면 1분 뒤 바로 업데이트 확인
         lastUpdateCheck = System.currentTimeMillis() - 14 * 60_000L;
