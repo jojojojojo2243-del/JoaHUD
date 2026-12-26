@@ -298,6 +298,7 @@ final class WakeWord {
     private final Runnable quietRestart = () -> {
         if (!on) return;
         if (tmapTalking()) { h.postDelayed(this.quietRestartRef(), 1000); return; }
+        if (usePartial("말이 길어서 끊음")) return; // 들은 글자를 버리지 않음
         musicMute(true);
         selfCancelAt = System.currentTimeMillis();
         try { if (sr != null) sr.cancel(); } catch (Exception ignored) { }
@@ -305,6 +306,40 @@ final class WakeWord {
     };
 
     private Runnable quietRestartRef() { return quietRestart; }
+
+    /**
+     * 받아 적은 글자가 이만큼(ms) 그대로면 말이 끝난 것으로 봄.
+     * 주행 소음이 계속되면 인식기가 '말이 끝났다'를 못 찾아서 결과를 안 주고, 10초 뒤 우리가 끊으면서
+     * 이미 받아 적은 "하이 좋아"까지 기록 없이 버렸음 (모형 시험: 소음 속에서 100번 불러 0번 대답) → 직접 끝을 판단
+     */
+    private static final long SETTLE_MS = 1100;
+    private final Runnable settled = () -> usePartial("소음 때문에 끝을 못 찾음");
+
+    /** 중간에 받아 적은 글자로 판단. 글자가 있어서 처리했으면(다시 듣기까지 예약) true */
+    private boolean usePartial(String why) {
+        String part = lastPartial;
+        lastPartial = "";
+        if (!on || part.isEmpty()) return false;
+        selfCancelAt = System.currentTimeMillis();
+        if (!onDevice) musicMute(true); // 끊을 때 '띵' 막기
+        try { if (sr != null) sr.cancel(); } catch (Exception ignored) { }
+        micAliveAt = selfCancelAt;
+        alive();
+        if (onDevice) onDeviceWorked = true;
+        odMiss = 0;
+        odStreak = 0;
+        errors = 0;
+        clientErrs = 0;
+        if (selfCancelAt < replyUntil + 1200 || isEcho(part)) {
+            again(400);
+            return true;
+        }
+        NavListenerService.log(why + " → 받아 적은 말로 판단: \"" + part + "\"");
+        ArrayList<String> one = new ArrayList<>();
+        one.add(part);
+        if (!check(one)) again(200);
+        return true;
+    }
 
     /** 배터리 온도(℃) */
     private float temp() {
@@ -501,7 +536,14 @@ final class WakeWord {
             // 다만 중간에 들은 글자는 적어 둠 → 끝에 '못 알아들음(7)'이 와도 중간 글자로 대답을 살림
             try {
                 ArrayList<String> pr = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                if (pr != null && !pr.isEmpty() && pr.get(0) != null && pr.get(0).trim().length() >= 2) lastPartial = pr.get(0).trim();
+                if (pr != null && !pr.isEmpty() && pr.get(0) != null && pr.get(0).trim().length() >= 2) {
+                    String now = pr.get(0).trim();
+                    if (!now.equals(lastPartial)) {
+                        lastPartial = now;
+                        h.removeCallbacks(settled);
+                        h.postDelayed(settled, SETTLE_MS);
+                    }
+                }
             } catch (Exception ignored) {
             }
         }
@@ -509,6 +551,7 @@ final class WakeWord {
         @Override
         public void onResults(Bundle b) {
             alive();
+            h.removeCallbacks(settled);
             odMiss = 0;
             lastPartial = "";
             micAliveAt = System.currentTimeMillis();
@@ -536,6 +579,7 @@ final class WakeWord {
             // (예전엔 이걸 고장으로 보고 매번 새로 만들어서 다시 듣기까지 1~3초씩 귀가 막혔음)
             if (e == SpeechRecognizer.ERROR_CLIENT && nowE - selfCancelAt < 1500) return;
             // 끝에 못 알아들었다고 해도 중간에 들은 글자가 있으면 그걸로 판단 (앱 자기 목소리는 빼고)
+            h.removeCallbacks(settled);
             String part = lastPartial;
             lastPartial = "";
             if ((e == SpeechRecognizer.ERROR_NO_MATCH || e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) && !part.isEmpty()
