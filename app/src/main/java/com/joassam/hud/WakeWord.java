@@ -858,6 +858,7 @@ final class WakeWord {
             if (!said.startsWith(a)) continue;
             String rest = said.substring(a.length());
             if (!rest.isEmpty() && NOT_CALL_NEXT.indexOf(rest.charAt(0)) >= 0) return null;
+            if (rest.startsWith("좋아") || rest.startsWith("조아")) return null; // "좋아 좋아요"는 대화
             return rest.trim();
         }
         return null;
@@ -873,7 +874,11 @@ final class WakeWord {
         if (!w.contains("조아") && !w.contains("좋아")) return null; // 부르는 말을 아예 다른 말로 바꾼 경우
         for (String a : JOA_ALIAS) {
             r = after(said, a);
-            if (r != null) return r;
+            if (r == null) continue;
+            // "아이 좋아해", "아이 좋아하는 거"는 아이(아기) 얘기 → "아이"로 시작할 땐 뒤에 이어지는 말이면 부르는 말 아님
+            // (비슷한 발음 비교로 "하이좋아"에 걸려도 똑같이 — 그래서 들은 말이 "아이"로 시작하는지로 봄)
+            if (said.startsWith("아이") && !r.isEmpty() && NOT_CALL_NEXT.indexOf(r.charAt(0)) >= 0) continue;
+            return r;
         }
         return allowShort ? shortRest(said) : null;
     }
@@ -930,7 +935,7 @@ final class WakeWord {
             String s0 = heard.get(hi);
             String s = s0.toLowerCase(java.util.Locale.ROOT).replace("high", "하이").replace("hi", "하이");
             // "하이 조아"만 불러도 인정. 짧은 "조아"·"좋아"는 가장 그럴듯한 첫 후보에서만 (아래 후보는 엉뚱한 말이 많음)
-            String rest = wakeRest(s.replace(" ", ""), w, hi == 0);
+            String rest = wakeRest(s.replaceAll("[\\s.,!?~·]", ""), w, hi == 0); // "하이, 좋아." → "하이좋아"
             if (rest == null) {
                 long nowL = System.currentTimeMillis();
                 if (hi == 0 && nowL < graceUntil && placeEnd(s0) && !HudActivity.command(s0)) {
@@ -1006,7 +1011,8 @@ final class WakeWord {
         int n = wake.length();
         if (n < 3) return null;
         for (int len = Math.max(2, n - 1); len <= n + 1; len++) {
-            for (int i = 0; i + len <= said.length() && i <= WAKE_MAX_POS; i++) {
+            // 비슷한 발음은 말 맨 앞에서만 (정확히 같은 말은 3글자 안쪽까지 인정) — "좋아요좋아요" 가운데가 "아이좋아"와 비슷하다고 반응하던 것 막음
+            for (int i = 0; i + len <= said.length() && i < 1; i++) {
                 String part = said.substring(i, i + len);
                 // "조아야"처럼 '야'로 끝나는 부르는 말은 비슷한 말도 '야'로 끝나야 함 ("좋아요"는 대화)
                 if (wake.endsWith("야") && !part.endsWith("야")) continue;
