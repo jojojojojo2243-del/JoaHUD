@@ -309,6 +309,10 @@ final class WakeWord {
     private volatile long lastAlive = 0;
     /** 앱이 일부러 인식기를 멈춘 시각 (그 직후 오류 5는 무시) */
     private volatile long selfCancelAt = 0;
+    /** 이번 듣기에서 말소리 시작을 감지했는지 / 폰 안 인식기가 말소리를 못 알아들은 횟수 */
+    private volatile boolean speechBegan = false;
+    private int odMiss = 0;
+    private long odMissSince = 0;
     private long musicWaitSince = 0;
     private long lastErrLog = 0;
     private long lastMissLog = 0;
@@ -429,6 +433,7 @@ final class WakeWord {
                     .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true) // 폰 안에서 처리(데이터·열 절약), 안 되면 자동으로 온라인
                     .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L);
             if (!onDevice) musicMute(true);
+            speechBegan = false;
             sr.cancel();
             sr.startListening(i);
             h.removeCallbacks(quietRestart);
@@ -461,6 +466,7 @@ final class WakeWord {
             if (musicMuted) h.postDelayed(unmuteMusic, 1200); // 시작 '띵'이 지나간 뒤 미디어 소리 되살림
         }
         @Override public void onBeginningOfSpeech() {
+            speechBegan = true;
             h.removeCallbacks(quietRestart); // 말하는 중엔 끊지 않음 (대신 최대 10초)
             h.postDelayed(quietRestart, 10_000);
         }
@@ -483,6 +489,7 @@ final class WakeWord {
         @Override
         public void onResults(Bundle b) {
             alive();
+            odMiss = 0;
             micAliveAt = System.currentTimeMillis();
             clientErrs = 0;
             errors = 0;
@@ -545,6 +552,28 @@ final class WakeWord {
                 micAliveAt = System.currentTimeMillis();
                 again(300);
                 return;
+            }
+            // 폰 안 인식기가 말소리는 들었는데(말 시작 감지) 계속 아무 글자도 못 내면 → 3분 동안 구글 인식기로
+            // (12/26 기록: "하이 좋아"를 여러 번 불렀는데 폰 안 인식기로 4분 넘게 기록이 한 줄도 없었음)
+            if (e == SpeechRecognizer.ERROR_NO_MATCH && onDevice && speechBegan) {
+                if (nowE - odMissSince > 90_000L) {
+                    odMissSince = nowE;
+                    odMiss = 0;
+                }
+                if (++odMiss >= 3) {
+                    odMiss = 0;
+                    onDeviceRestUntil = nowE + 180_000L;
+                    NavListenerService.log("폰 안 인식기가 말소리를 3번 연달아 못 알아들음 → 3분 동안 구글 인식기로 듣기");
+                    try { sr.cancel(); sr.destroy(); } catch (Exception ignored) { }
+                    sr = null;
+                    micAliveAt = nowE;
+                    again(300);
+                    return;
+                }
+                if (nowE - lastMissLog > 20_000L) {
+                    lastMissLog = nowE;
+                    NavListenerService.log("폰 안 인식기: 말소리는 들렸지만 글자로 못 바꿈(7)");
+                }
             }
             if (e == SpeechRecognizer.ERROR_NO_MATCH || e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
                 micAliveAt = System.currentTimeMillis();
