@@ -20,25 +20,6 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - name: Get listening engine (sherpa-onnx)
-        run: |
-          mkdir -p app/libs
-          curl -fsSL --retry 3 -o app/libs/sherpa-onnx.aar https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-2.0.4.aar
-          echo "1a0408dd0b315e20c2f7a340476c56e5581e923f44e0dc38e9f7750640905efc  app/libs/sherpa-onnx.aar" | sha256sum -c -
-      - name: Publish listening model once
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if gh release view ear-model-1 >/dev/null 2>&1; then echo "already there"; exit 0; fi
-          N=sherpa-onnx-streaming-zipformer-korean-2024-06-16
-          curl -fsSL --retry 3 -o m.tar.bz2 https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/$N.tar.bz2
-          tar xjf m.tar.bz2 && mkdir ear
-          mv $N/encoder-epoch-99-avg-1.int8.onnx ear/encoder.onnx
-          mv $N/decoder-epoch-99-avg-1.int8.onnx ear/decoder.onnx
-          mv $N/joiner-epoch-99-avg-1.int8.onnx ear/joiner.onnx
-          mv $N/tokens.txt ear/tokens.txt
-          gh release create ear-model-1 ear/* --prerelease --latest=false --title "듣기 엔진 자료" --notes "앱이 처음 한 번 받는 한국어 음성 자료 (sherpa-onnx)"
-          rm -rf m.tar.bz2 $N ear
       - name: Build APK
         run: gradle assembleDebug --no-daemon
       - name: Rename

@@ -39,7 +39,7 @@ public final class Alerts {
     /** 도로 종류: F_KND = 공공데이터에 도로종류가 적혀 있음, F_HWY = 고속도로·자동차전용도로 */
     static final int F_HWY = 16, F_KND = 32;
     /** 자료 형식 버전: 구간단속 시점/종점을 담기 시작한 2부터. 낮으면 새로 받음 */
-    static final int FORMAT = 4; // 4: 설치장소 글자의 시점/종점도 읽음 → 새로 받기. 3: 3: 도로 종류(고속도로 여부) 추가 → 새로 받기
+    static final int FORMAT = 3; // 3: 도로 종류(고속도로 여부) 추가 → 새로 받기
 
     // 불러온 카메라 목록
     private static float[] lat = new float[0], lon = new float[0];
@@ -122,37 +122,6 @@ public final class Alerts {
         return best;
     }
 
-    private static int anyEndIdx = -1;
-    private static float anyEndMin = 1e9f;
-
-    /** 지금 구간과 맞는(제한속도가 같거나 모름) 종점 카메라 중 400m 안에서 가장 가까운 것 — 시점 카메라 자리(반대 방향 종점)는 뺌 */
-    private static int nearEndCam(double la, double lo) {
-        if (anyEndIdx >= 0 && anyEndIdx < count) {
-            float[] r = new float[1];
-            Location.distanceBetween(la, lo, lat[anyEndIdx], lon[anyEndIdx], r);
-            if (r[0] < 400) return anyEndIdx; // 지나가는 중인 것 계속 봄
-        }
-        int best = -1;
-        float bd = 400;
-        float[] r = new float[1];
-        double box = 0.0045;
-        for (int i = 0; i < count; i++) {
-            if ((flags[i] & F_SEC_END) == 0) continue;
-            if (Math.abs(lat[i] - la) > box || Math.abs(lon[i] - lo) > box * 1.25) continue;
-            if (sectionLimit > 0 && limit[i] > 0 && limit[i] != sectionLimit) continue;
-            if (secStartIdx >= 0) {
-                Location.distanceBetween(lat[secStartIdx], lon[secStartIdx], lat[i], lon[i], r);
-                if (r[0] < 300) continue;
-            }
-            Location.distanceBetween(la, lo, lat[i], lon[i], r);
-            if (r[0] < bd) {
-                bd = r[0];
-                best = i;
-            }
-        }
-        return best;
-    }
-
     /** 구간단속 중 평균속도(km/h), 구간 밖이면 -1 */
     static int sectionAvg() {
         if (!inSection) return -1;
@@ -177,8 +146,6 @@ public final class Alerts {
             sectionLimit = limit[idx];
             secEndIdx = findEnd(idx);
             secEndMin = 1e9f;
-            anyEndIdx = -1;
-            anyEndMin = 1e9f;
             NavListenerService.log("구간단속 시작 (제한 " + sectionLimit
                     + (secLength > 0 ? ", 길이 " + String.format(java.util.Locale.ROOT, "%.1f", secLength / 1000f) + "km" : "") + ")");
         } else if (idx != secStartIdx && secDist > 300 && (isEnd || !isStart)) {
@@ -390,7 +357,6 @@ public final class Alerts {
         int lim = 0;
         int fl = 0;
         double len = 0;
-        int word = 0; // 설치장소 글자가 말하는 시점/종점 (위치구분 칸보다 우선 — 칸이 틀린 곳이 있음)
         Iterator<String> keys = it.keys();
         while (keys.hasNext()) {
             String k = keys.next();
@@ -414,19 +380,15 @@ public final class Alerts {
                     if (v.contains("고속") || v.contains("자동차전용") || v.contains("전용도로")) fl |= F_HWY;
                 }
             } else if (kl.equals("itlpc") || k.equals("설치장소")) {
-                // 설치장소 글자: "영동고속도로 181.4km(시점)"처럼 '구간' 없이 시점/종점만 적고 위치구분 칸은 비운 곳이 많음
-                // (실제 자료 2026-12: 시점 79곳·종점 86곳). "버스종점 사거리" 같은 건 구간단속이 아님
-                if (!v.matches(".*(버스\\s*종점|종점\\s*(부근|사거리|인근|앞)|종점사거리).*")) {
-                    boolean st = v.matches(".*(시점|구간\\s*시작).*"), en = v.matches(".*(종점|구간\\s*종료|구간\\s*끝).*");
-                    if (st && !en) word = F_SEC_START;
-                    else if (en && !st) word = F_SEC_END;
-                    else if (v.contains("구간")) fl |= F_SECTION;
+                if (v.contains("구간")) {
+                    fl |= F_SECTION;
+                    if (v.contains("시점") || v.contains("시작")) fl |= F_SEC_START;
+                    if (v.contains("종점") || v.contains("끝")) fl |= F_SEC_END;
                 }
             } else if (v.contains("구간단속")) {
                 fl |= F_SECTION;
             }
         }
-        if (word != 0) fl = (fl & ~(F_SEC_START | F_SEC_END)) | F_SECTION | word;
         // 구간길이: km로 적은 곳(예 3.5)과 m로 적은 곳(예 3500)이 섞여 있음
         int lenM = len <= 0 ? 0 : len < 100 ? (int) Math.round(len * 1000) : (int) Math.round(len);
         if (lenM > 50_000) lenM = 0;
@@ -500,24 +462,6 @@ public final class Alerts {
                 else if (secEndMin < 400 && de[0] > secEndMin + 120) endSection("종점 지남");
                 // 종점 쪽으로 가다가 계속 멀어지기만 하면 구간을 벗어난 것 (다른 길로 빠짐)
                 else if (de[0] > secEndMin + 800) endSection("구간 벗어남");
-            }
-            // 짝을 못 찾았거나 엉뚱한 종점을 짝으로 잡았어도: 내 앞 어느 종점 카메라든 바로 옆(150m 안)을 지나 멀어지면 끝
-            // (실제 자료에선 시점마다 종점 후보가 여럿이거나 없는 곳이 절반 넘음)
-            if (inSection && secDist > 300) {
-                int ni = nearEndCam(la, lo);
-                if (ni >= 0) {
-                    float[] dn = new float[1];
-                    Location.distanceBetween(la, lo, lat[ni], lon[ni], dn);
-                    if (ni != anyEndIdx) {
-                        if (dn[0] < 150) {
-                            anyEndIdx = ni;
-                            anyEndMin = dn[0];
-                        }
-                    } else if (dn[0] < anyEndMin) anyEndMin = dn[0];
-                    else if (dn[0] > anyEndMin + 100) endSection("종점 카메라 지남");
-                } else if (anyEndIdx >= 0) {
-                    endSection("종점 카메라 지남");
-                }
             }
             // 종점 카메라를 못 잡은 경우 안전장치: 구간 길이 + 1km, 길이를 모르면 30km 또는 40분
             if (secLength > 0 && secDist > secLength + 300) endSection("구간 길이 지남");

@@ -31,11 +31,6 @@ final class WakeWord {
     private boolean hot = false;
     private int errors = 0;
     private int savedSystemVol = -1;
-    /** 쉬지 않고 듣는 귀 (자료를 받아 둔 뒤부터). 부르는 말은 이걸로, 대답만 구글 인식기로 */
-    private Ear ear;
-    private boolean earSaid = false;
-    private int earFails = 0;
-    private long earRestUntil = 0;
     /** 폰 안 인식기(소리 없음)를 쓰는 중인지. 안 되면 구글 인식기로 바꾸고 기억함 */
     private boolean onDevice = false;
     private static boolean onDeviceFailed = false;
@@ -110,7 +105,6 @@ final class WakeWord {
         stallH.removeCallbacks(stallCheck);
         stallH.postDelayed(stallCheck, 30_000L);
         errors = 0;
-        EarModel.fetch(act); // 없으면 받기 시작 (받는 동안은 예전 방식으로 들음)
         muteBeep(true);
         h.postDelayed(this::listen, 1500);
         h.postDelayed(monitor, 1500);
@@ -119,7 +113,6 @@ final class WakeWord {
     void stop() {
         if (active == this) active = null;
         on = false;
-        if (ear != null) ear.stop();
         stallH.removeCallbacks(stallCheck);
         try {
             if (tts != null) tts.shutdown();
@@ -173,18 +166,11 @@ final class WakeWord {
      * 티맵 안내 음성(0.3초 넘게 이어지는 소리)이나 앱 음성 답이 나올 때만 켬. 짧은 '띵'은 묻힘.
      */
     private boolean steady() {
-        return on && !onDevice && !earOn() && act.getSharedPreferences("hud", Activity.MODE_PRIVATE).getBoolean("ding_block", true);
+        return on && !onDevice && act.getSharedPreferences("hud", Activity.MODE_PRIVATE).getBoolean("ding_block", true);
     }
 
     /** 앱이 음성으로 답하는 동안(ms) 미디어 소리를 켜 둠 */
     static volatile long ttsUntil = 0;
-    /**
-     * 듣기 기능 자신이 대답하는 동안("네", "다시 말씀해 주세요"…)만 귀를 닫음.
-     * HUD의 단속 경고(“300미터 앞 단속카메라…”)는 귀를 닫지 않고, 그 말과 같은 소리만 메아리로 버림.
-     * (예전엔 경고가 나올 때마다 5~7초씩 안 듣고, 끝난 뒤 1.2초 안에 들린 말은 내용과 상관없이 버려서
-     *  HUD 화면으로 운전할 때 경고가 잦으면 "하이 좋아"가 거의 안 먹혔음)
-     */
-    static volatile long replyUntil = 0;
     /** 앱이 마지막으로 소리 내어 한 말 (자기 목소리를 명령으로 다시 알아듣지 않게) */
     private static volatile String lastSaid = "";
     private static volatile long lastSaidAt = 0;
@@ -271,84 +257,6 @@ final class WakeWord {
         if (mute && !steady()) h.postDelayed(unmuteMusic, 2500); // 무슨 일이 있어도 2.5초 뒤엔 다시 켬
     }
 
-    private boolean earOn() {
-        return ear != null && ear.running();
-    }
-
-    /** 지금 새 귀로 들을 때인가: 자료가 있고, 대답을 기다리는 중이 아님 */
-    private boolean earTime() {
-        long n = System.currentTimeMillis();
-        return !Ear.broken && n > earRestUntil && !waitingAnswer() && n > followUntil && EarModel.ready(act);
-    }
-
-    /** 목적지 화면 등이 마이크를 써야 할 때 바로 비켜 줌 */
-    static void yieldMic() {
-        WakeWord w = active;
-        if (w != null && w.ear != null) w.ear.stop();
-    }
-
-    private void startEar() {
-        if (sr != null) {
-            selfCancelAt = System.currentTimeMillis();
-            try { sr.cancel(); sr.destroy(); } catch (Exception ignored) { }
-            sr = null;
-        }
-        h.removeCallbacks(quietRestart);
-        h.removeCallbacks(settled);
-        if (ear == null) ear = new Ear(act, new Ear.Listener() {
-            @Override
-            public void heard(String text) {
-                if (on) earHeard(text);
-            }
-
-            @Override
-            public void failed(String why) {
-                if (!on) return;
-                micErrAt = System.currentTimeMillis();
-                earFails++;
-                earRestUntil = micErrAt + (earFails >= 3 ? 180_000L : 5_000L);
-                NavListenerService.log("새 듣기 엔진 멈춤(" + why + ") → " + (earFails >= 3 ? "3분 동안 예전 방식으로 듣기" : "잠깐 뒤 다시"));
-                if (earFails >= 3) earFails = 0;
-                again(300);
-            }
-        });
-        ear.start();
-        musicMute(false); // 띵 소리가 없으니 미디어 소리를 끌 필요가 없음
-        if (!earSaid) {
-            earSaid = true;
-            NavListenerService.log("부르는 말: 쉬지 않고 듣는 새 엔진으로 듣기 (띵 소리 없음)");
-        }
-    }
-
-    /** 새 귀가 한 마디를 받아 적음 */
-    private void earHeard(String text) {
-        long n = System.currentTimeMillis();
-        micAliveAt = n;
-        earFails = 0;
-        if (n < replyUntil + 300 || isEcho(text)) return; // 앱 자기 목소리
-        ArrayList<String> one = new ArrayList<>();
-        one.add(callPart(text));
-        check(one); // 부르는 말이 아니면 귀는 그대로 계속 들음
-    }
-
-    /** 다른 말(티맵 안내 등) 뒤에 바로 이어 불렀을 때: "…안내합니다 하이 좋아 집으로" → "하이 좋아 집으로" */
-    static String callPart(String text) {
-        String t = text.trim();
-        // 새 엔진이 소음 속에서 "하이 조아"를 이렇게 받아 적음 (한국어 음성에 소음을 섞어 돌려 보고 모은 것)
-        java.util.regex.Matcher a = EAR_START.matcher(t);
-        if (a.find()) return "하이 좋아 " + t.substring(a.end()).trim();
-        java.util.regex.Matcher m = EAR_MID.matcher(t);
-        int at = -1;
-        while (m.find()) at = m.end();
-        return at > 0 ? "하이 좋아 " + t.substring(at).trim() : t;
-    }
-
-    private static final String EAR_JOA = "[\\s.,!?]*(조아|좋아|조와|좋와|죠아|조화|조하|조안|초와|초아|좋으|조$)(?!\\s*[요하서해보졌지라도다는은])[\\s.,!?]*";
-    private static final java.util.regex.Pattern EAR_START = java.util.regex.Pattern.compile(
-            "^(하이|하의|하희|화이|바이|파이|타이|다희|헤이|하긴|사이|희|이|의)" + EAR_JOA);
-    /** 다른 말 뒤에 이어 부른 경우는 또렷한 것만 */
-    private static final java.util.regex.Pattern EAR_MID = java.util.regex.Pattern.compile("(하이|화이)" + EAR_JOA);
-
     /** 부른 뒤 대답을 기다리는 중 ("네" 다음, "어디로 갈까요?" 다음) */
     private boolean waitingAnswer() {
         long n = System.currentTimeMillis();
@@ -383,52 +291,12 @@ final class WakeWord {
     private final Runnable quietRestart = () -> {
         if (!on) return;
         if (tmapTalking()) { h.postDelayed(this.quietRestartRef(), 1000); return; }
-        if (usePartial("말이 길어서 끊음")) return; // 들은 글자를 버리지 않음
         musicMute(true);
-        selfCancelAt = System.currentTimeMillis();
         try { if (sr != null) sr.cancel(); } catch (Exception ignored) { }
         h.postDelayed(this::listen, 150);
     };
 
     private Runnable quietRestartRef() { return quietRestart; }
-    private final Runnable listenAgain = this::listen;
-
-    /**
-     * 받아 적은 글자가 이만큼(ms) 그대로면 말이 끝난 것으로 봄.
-     * 주행 소음이 계속되면 인식기가 '말이 끝났다'를 못 찾아서 결과를 안 주고, 10초 뒤 우리가 끊으면서
-     * 이미 받아 적은 "하이 좋아"까지 기록 없이 버렸음 (모형 시험: 소음 속에서 100번 불러 0번 대답) → 직접 끝을 판단
-     */
-    private static final long SETTLE_MS = 1100;
-    private final Runnable settled = () -> {
-        // "하이" 하고 잠깐 쉰 것일 수 있음 → 두 글자 이하는 아직 자르지 않음
-        if (this.lastPartial.replace(" ", "").length() > 2) usePartial("소음 때문에 끝을 못 찾음");
-    };
-
-    /** 중간에 받아 적은 글자로 판단. 글자가 있어서 처리했으면(다시 듣기까지 예약) true */
-    private boolean usePartial(String why) {
-        String part = lastPartial;
-        lastPartial = "";
-        if (!on || part.isEmpty()) return false;
-        selfCancelAt = System.currentTimeMillis();
-        if (!onDevice) musicMute(true); // 끊을 때 '띵' 막기
-        try { if (sr != null) sr.cancel(); } catch (Exception ignored) { }
-        micAliveAt = selfCancelAt;
-        alive();
-        if (onDevice) onDeviceWorked = true;
-        odMiss = 0;
-        odStreak = 0;
-        errors = 0;
-        clientErrs = 0;
-        if (selfCancelAt < replyUntil + 1200 || isEcho(part)) {
-            again(400);
-            return true;
-        }
-        NavListenerService.log(why + " → 받아 적은 말로 판단: \"" + part + "\"");
-        ArrayList<String> one = new ArrayList<>();
-        one.add(part);
-        if (!check(one)) again(200);
-        return true;
-    }
 
     /** 배터리 온도(℃) */
     private float temp() {
@@ -438,16 +306,6 @@ final class WakeWord {
 
     /** 듣기가 멈춘 채로 남는 것 막기: 마지막으로 듣기를 시작하거나 인식기가 답한 시각 */
     private volatile long lastAlive = 0;
-    /** 앱이 일부러 인식기를 멈춘 시각 (그 직후 오류 5는 무시) */
-    private volatile long selfCancelAt = 0;
-    /** 이번 듣기에서 말소리 시작을 감지했는지 / 폰 안 인식기가 말소리를 못 알아들은 횟수 */
-    private volatile boolean speechBegan = false;
-    /** 이번 듣기 중간에 들은 글자 (끝에 못 알아들음이 와도 살리려고) */
-    private volatile String lastPartial = "";
-    /** 이 시각까지는 인터넷이 안 돼서 구글 인식기도 오프라인 모델로 */
-    private volatile long netFailUntil = 0;
-    private int odMiss = 0;
-    private long odMissSince = 0;
     private long musicWaitSince = 0;
     private long lastErrLog = 0;
     private long lastMissLog = 0;
@@ -483,23 +341,13 @@ final class WakeWord {
     private void listen() {
         if (!on) return;
         alive();
-        if (earOn()) {
-            long quiet = System.currentTimeMillis() - ear.aliveAt;
-            // 자료를 처음 읽는 데 몇 초 걸릴 수 있어 15초까지 봐 줌
-            if (quiet > 15_000L) {
-                NavListenerService.log("새 듣기 엔진에 소리가 안 들어옴 → 다시 시작");
-                ear.stop();
-            } else if (quiet < 2_000L) micAliveAt = System.currentTimeMillis();
-        }
         // 앱이 말하는 중("네" 등)엔 끝날 때까지 기다렸다가 들음
-        if (System.currentTimeMillis() < replyUntil || (tts != null && ttsReady && tts.isSpeaking())) {
-            if (ear != null) ear.stop();
+        if (System.currentTimeMillis() < ttsUntil || (tts != null && ttsReady && tts.isSpeaking())) {
             again(250);
             return;
         }
         // 목적지 화면이 마이크를 쓰는 중이면 비켜 줌
         if (DestActivity.visible) {
-            if (ear != null) ear.stop();
             if (sr != null) {
                 try { sr.cancel(); sr.destroy(); } catch (Exception ignored) { }
                 sr = null;
@@ -511,7 +359,6 @@ final class WakeWord {
         // 시동 꺼짐(주차) 중엔 쉼
         // 시동 꺼진 뒤엔 쉼 — 단, HUD 화면을 직접 띄워 둔 동안은 들음 (집에서 시험할 때 등)
         if (AutoService.parked() && !HudActivity.visible) {
-            if (ear != null) ear.stop();
             status = "주차 중이라 쉼";
             h.postDelayed(this::listen, 10_000);
             return;
@@ -529,21 +376,11 @@ final class WakeWord {
             speak("폰이 너무 뜨거워서 잠깐 못 들어요");
         }
         if (hot) {
-            if (ear != null) ear.stop();
             status = "폰이 뜨거워 쉬는 중 (" + t + "℃)";
             h.postDelayed(this::listen, 30_000);
             return;
         }
-        // ── 계속 듣는 귀 (자료가 있으면): 끊기는 틈 없이 듣고, 티맵이 말하는 중에도 들음 ──
-        if (earTime()) {
-            if (!earOn()) startEar();
-            status = "'하이 조아' 쉬지 않고 듣는 중";
-            musicWaitSince = 0;
-            h.removeCallbacks(listenAgain);
-            h.postDelayed(listenAgain, 1000); // 대답 들을 때·목적지 화면·주차가 되면 비켜 주려고 1초마다 봄
-            return;
-        }
-        if (ear != null) ear.stop();
+        // ── 계속 듣는 귀 (모델이 있으면): 끊기는 틈 없이 듣고, 티맵이 앞에 있어도 들음 ──
 
         // 대답을 기다리는 중엔 소리가 나도 기다리지 않고 바로 들음
         // (예전: "네" 뒤에 미디어 소리가 남아 있으면 최대 15초 기다려서, 그 사이 말한 "○○ 가자"를 놓침)
@@ -586,18 +423,12 @@ final class WakeWord {
                     .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ko-KR")
                     .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
                     .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-                    // 구글 인식기에 '오프라인 먼저'를 켜 두면 폰에 받아 둔 작은 모델로 들어서 "하이 좋아" 같은 짧은 말만 되고
-                    // 그 뒤 "대전역 가자" 같은 대답은 '못 알아들음(7)'만 계속 남 (12/26 기록) → 구글 인식기는 온라인으로 정확하게
-                    .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, onDevice || System.currentTimeMillis() < netFailUntil)
+                    .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true) // 폰 안에서 처리(데이터·열 절약), 안 되면 자동으로 온라인
                     .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1200L);
             if (!onDevice) musicMute(true);
-            speechBegan = false;
-            lastPartial = "";
             sr.cancel();
             sr.startListening(i);
             h.removeCallbacks(quietRestart);
-            // 구글 인식기: 스스로 끝나기(약 5초) 전에 소리를 끈 채 앱이 먼저 끊어야 끝날 때 '띠링'이 안 남
-            // (8초로 늘렸더니 구글이 먼저 끝내며 띠링이 계속 남 → 3.5초로 되돌림. 말하기 시작하면 10초까지 안 끊음)
             h.postDelayed(quietRestart, onDevice ? 30_000 : 3500);
             status = "'" + word(act.getSharedPreferences("hud", Activity.MODE_PRIVATE)) + "' 듣는 중";
         } catch (Exception e) {
@@ -625,7 +456,6 @@ final class WakeWord {
             if (musicMuted) h.postDelayed(unmuteMusic, 1200); // 시작 '띵'이 지나간 뒤 미디어 소리 되살림
         }
         @Override public void onBeginningOfSpeech() {
-            speechBegan = true;
             h.removeCallbacks(quietRestart); // 말하는 중엔 끊지 않음 (대신 최대 10초)
             h.postDelayed(quietRestart, 10_000);
         }
@@ -642,28 +472,12 @@ final class WakeWord {
 
         @Override
         public void onPartialResults(Bundle b) {
-            // 부르는 말이 들리는 순간 바로 반응하지 않고, 끝까지 들은 뒤(onResults) 판단.
-            // 다만 중간에 들은 글자는 적어 둠 → 끝에 '못 알아들음(7)'이 와도 중간 글자로 대답을 살림
-            try {
-                ArrayList<String> pr = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
-                if (pr != null && !pr.isEmpty() && pr.get(0) != null && pr.get(0).trim().length() >= 2) {
-                    String now = pr.get(0).trim();
-                    if (!now.equals(lastPartial)) {
-                        lastPartial = now;
-                        h.removeCallbacks(settled);
-                        h.postDelayed(settled, SETTLE_MS);
-                    }
-                }
-            } catch (Exception ignored) {
-            }
+            // 부르는 말이 들리는 순간 바로 반응하지 않고, 끝까지 들은 뒤(onResults) 판단
         }
 
         @Override
         public void onResults(Bundle b) {
             alive();
-            h.removeCallbacks(settled);
-            odMiss = 0;
-            lastPartial = "";
             micAliveAt = System.currentTimeMillis();
             clientErrs = 0;
             errors = 0;
@@ -671,7 +485,7 @@ final class WakeWord {
             odStreak = 0;
             ArrayList<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
             long nowR = System.currentTimeMillis();
-            if (r != null && !r.isEmpty() && (nowR < replyUntil + 1200 || isEcho(r.get(0)))) {
+            if (r != null && !r.isEmpty() && (nowR < ttsUntil + 1200 || isEcho(r.get(0)))) {
                 // 앱이 방금 한 말(예: "블루투스가 안 켜졌어요")을 다시 듣고 명령으로 착각하지 않게 버림
                 NavListenerService.log("앱 자기 목소리라 무시: \"" + r.get(0) + "\"");
                 again(400);
@@ -685,29 +499,6 @@ final class WakeWord {
         public void onError(int e) {
             alive();
             long nowE = System.currentTimeMillis();
-            // 앱이 일부러 멈춘(cancel) 직후 오는 오류 5는 고장이 아님 → 인식기를 부수고 새로 만들지 않음
-            // (예전엔 이걸 고장으로 보고 매번 새로 만들어서 다시 듣기까지 1~3초씩 귀가 막혔음)
-            if (e == SpeechRecognizer.ERROR_CLIENT && nowE - selfCancelAt < 1500) return;
-            // 끝에 못 알아들었다고 해도 중간에 들은 글자가 있으면 그걸로 판단 (앱 자기 목소리는 빼고)
-            h.removeCallbacks(settled);
-            String part = lastPartial;
-            lastPartial = "";
-            if ((e == SpeechRecognizer.ERROR_NO_MATCH || e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) && !part.isEmpty()
-                    && nowE > replyUntil + 1200 && !isEcho(part)) {
-                NavListenerService.log("끝에 못 알아들음(" + e + ") → 중간에 들은 말로 판단: \"" + part + "\"");
-                ArrayList<String> one = new ArrayList<>();
-                one.add(part);
-                micAliveAt = nowE;
-                if (check(one)) return;
-                again(200);
-                return;
-            }
-            // 인터넷(핫스팟)이 끊겨 구글 온라인이 안 되면 1분 동안은 폰에 받아 둔 모델로라도 들음
-            if (!onDevice && (e == SpeechRecognizer.ERROR_NETWORK || e == SpeechRecognizer.ERROR_NETWORK_TIMEOUT
-                    || e == SpeechRecognizer.ERROR_SERVER) && nowE > netFailUntil) {
-                netFailUntil = nowE + 60_000L;
-                NavListenerService.log("인터넷 연결이 안 돼서(오류 " + e + ") 1분 동안 폰에 받아 둔 모델로 듣기");
-            }
             if (waitingAnswer()) // 대답을 기다리는 중엔 모든 실패를 기록 (못 알아들은 원인 찾기용)
                 NavListenerService.log("대답 못 들음: " + (e == SpeechRecognizer.ERROR_NO_MATCH ? "말을 못 알아들음(7)"
                         : e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ? "말소리가 없었음(6)" : "인식 오류 " + e));
@@ -734,40 +525,6 @@ final class WakeWord {
                 sr = null;
                 again(500);
                 return;
-            }
-            // 대답을 기다리는데 폰 안 인식기가 소리는 들었지만 못 알아들으면(7) → 남은 대답 시간 동안 구글 인식기로
-            // (폰 안 인식기는 "삼체" 같은 가게 이름에 약함. 대답 시간이 끝나면 다시 폰 안 인식기로 돌아옴)
-            if (e == SpeechRecognizer.ERROR_NO_MATCH && onDevice && waitingAnswer()) {
-                long until = Math.max(askedUntil, destAskUntil) + 15_000L;
-                onDeviceRestUntil = until;
-                NavListenerService.log("폰 안 인식기가 대답을 못 알아들음 → 대답은 구글 인식기로 다시 듣기");
-                try { sr.cancel(); sr.destroy(); } catch (Exception ignored) { }
-                sr = null;
-                micAliveAt = System.currentTimeMillis();
-                again(300);
-                return;
-            }
-            // 폰 안 인식기가 말소리는 들었는데(말 시작 감지) 계속 아무 글자도 못 내면 → 3분 동안 구글 인식기로
-            // (12/26 기록: "하이 좋아"를 여러 번 불렀는데 폰 안 인식기로 4분 넘게 기록이 한 줄도 없었음)
-            if (e == SpeechRecognizer.ERROR_NO_MATCH && onDevice && speechBegan) {
-                if (nowE - odMissSince > 90_000L) {
-                    odMissSince = nowE;
-                    odMiss = 0;
-                }
-                if (++odMiss >= 3) {
-                    odMiss = 0;
-                    onDeviceRestUntil = nowE + 180_000L;
-                    NavListenerService.log("폰 안 인식기가 말소리를 3번 연달아 못 알아들음 → 3분 동안 구글 인식기로 듣기");
-                    try { sr.cancel(); sr.destroy(); } catch (Exception ignored) { }
-                    sr = null;
-                    micAliveAt = nowE;
-                    again(300);
-                    return;
-                }
-                if (nowE - lastMissLog > 20_000L) {
-                    lastMissLog = nowE;
-                    NavListenerService.log("폰 안 인식기: 말소리는 들렸지만 글자로 못 바꿈(7)");
-                }
             }
             if (e == SpeechRecognizer.ERROR_NO_MATCH || e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
                 micAliveAt = System.currentTimeMillis();
@@ -885,11 +642,8 @@ final class WakeWord {
     /** 운전 중엔 화면을 못 보니 소리로 대답: "네", "다시 말씀해 주세요" 등 */
     private void speak(String msg) {
         spoke(msg);
-        replyUntil = ttsUntil;
         musicMute(false); // '띵' 막으려 꺼 둔 미디어 소리를 먼저 켜야 대답이 들림
-        if (ear != null) ear.stop();
         if (sr != null) { // 대답하는 동안 인식기는 멈춤 (띠리링·자기 목소리 듣기 방지)
-            selfCancelAt = System.currentTimeMillis();
             try { sr.cancel(); } catch (Exception ignored) { }
         }
         if (tts != null && ttsReady) {
@@ -911,31 +665,21 @@ final class WakeWord {
     /** 장소로 가자는 말인가 ("대전역 가자", "집으로", "○○ 안내해 줘") */
     static boolean destLike(String s) {
         String t = s.replace(" ", "");
-        return t.matches(".*(가자|가줘|가주|가려|갈래|가고싶|안내|목적지|까지|으로|로가|집|회사|역|병원|마트|공항|휴게소|주유소|터미널|시청|학교|농장).*") || t.matches(".*점(으로)?$");
+        return t.matches(".*(가자|가줘|가주|가려|갈래|가고싶|안내|목적지|까지|으로|로가|집|회사|역|병원|마트|공항|휴게소|주유소|터미널|시청|학교|농장).*");
     }
 
     /** 부른 뒤 한 말을 못 알아들음 → 소리로 알리고 10초 더 기다림 */
     private void notUnderstood(String said) {
         NavListenerService.log("못 알아들음: \"" + said + "\" → 다시 말씀해 달라고 함");
         long now = System.currentTimeMillis();
+        askedUntil = now + 12_000L;
+        followUntil = Math.max(followUntil, now + 12_000L);
         speak("잘 못 알아들었어요. 다시 말씀해 주세요");
-        askedUntil = Math.max(now, ttsUntil) + 20_000L;
-        followUntil = Math.max(followUntil, askedUntil);
-        graceUntil = askedUntil + 15_000L;
         again(500);
     }
 
     // ───────── 시동 직후 HUD에서 말로 목적지 묻기 ─────────
     static volatile long destAskUntil = 0;
-    /** 대답 시간이 막 끝난 뒤 15초: 부르는 말 없이 "오송점", "대전역"처럼 장소로 끝나는 말만 대답으로 받아 줌 */
-    private long graceUntil = 0;
-
-    /** 장소 이름으로 끝나는 말 (대화 중 "오송까지 1시간" 같은 말은 안 잡히게 끝 글자로만 판단) */
-    static boolean placeEnd(String said) {
-        String t = said.replace(" ", "").replaceAll("[.,!?~]", "");
-        return t.length() >= 2 && t.length() <= 20
-                && t.matches(".*(점|역|터미널|공항|휴게소|병원|시청|마트|농장|가자|가줘|으로가|로가|으로안내|로안내)$");
-    }
     private String destResume = null;
 
     /** 듣는 중인 곳에 "어디로 갈까요?"를 맡김. 듣기 기능이 없거나 너무 뜨거워 쉬는 중이면 false */
@@ -951,13 +695,11 @@ final class WakeWord {
         String q = Weather.briefing() // 날씨 자료가 있으면 "지금 기온 3도, 비 와요. " 먼저
                 + (destResume != null ? "아까 가던 " + destResume + ", 계속 갈까요?" : "어디로 갈까요?");
         long now = System.currentTimeMillis();
+        destAskUntil = now + 16_000L + q.length() * 120L; // 묻는 말(날씨 브리핑 포함) + 대답 기다림 약 13초
         askedUntil = 0;
+        followUntil = Math.max(followUntil, destAskUntil);
         NavListenerService.log("HUD에서 목적지 물음: " + q);
         speak(q);
-        // 묻는 말(날씨 브리핑 포함)이 끝난 뒤부터 20초 기다림
-        destAskUntil = Math.max(now + 2000L, ttsUntil) + 20_000L;
-        followUntil = Math.max(followUntil, destAskUntil);
-        graceUntil = destAskUntil + 15_000L;
         again(800);
         h.postDelayed(() -> {
             if (destAskUntil > 0 && System.currentTimeMillis() >= destAskUntil) {
@@ -1054,7 +796,6 @@ final class WakeWord {
             if (!said.startsWith(a)) continue;
             String rest = said.substring(a.length());
             if (!rest.isEmpty() && NOT_CALL_NEXT.indexOf(rest.charAt(0)) >= 0) return null;
-            if (rest.startsWith("좋아") || rest.startsWith("조아")) return null; // "좋아 좋아요"는 대화
             return rest.trim();
         }
         return null;
@@ -1070,11 +811,7 @@ final class WakeWord {
         if (!w.contains("조아") && !w.contains("좋아")) return null; // 부르는 말을 아예 다른 말로 바꾼 경우
         for (String a : JOA_ALIAS) {
             r = after(said, a);
-            if (r == null) continue;
-            // "아이 좋아해", "아이 좋아하는 거"는 아이(아기) 얘기 → "아이"로 시작할 땐 뒤에 이어지는 말이면 부르는 말 아님
-            // (비슷한 발음 비교로 "하이좋아"에 걸려도 똑같이 — 그래서 들은 말이 "아이"로 시작하는지로 봄)
-            if (said.startsWith("아이") && !r.isEmpty() && NOT_CALL_NEXT.indexOf(r.charAt(0)) >= 0) continue;
-            return r;
+            if (r != null) return r;
         }
         return allowShort ? shortRest(said) : null;
     }
@@ -1102,9 +839,7 @@ final class WakeWord {
         // ① 이어서 대화하는 중: 부르는 말 없이 바로 명령·질문
         if (System.currentTimeMillis() < followUntil && !heard.isEmpty()) {
             String s0 = heard.get(0).trim();
-            // "하이 좋아"처럼 다시 부른 말은 이어지는 대화가 아님 → 아래 부르는 말 처리로 (예전엔 AI에게 "아이 좋아"를 물어봄)
-            if (!s0.isEmpty() && wakeRest(s0.toLowerCase(java.util.Locale.ROOT).replace("high", "하이").replace("hi", "하이")
-                    .replaceAll("[\\s.,!?~·]", ""), w, true) == null) {
+            if (!s0.isEmpty() && after(s0.replace(" ", ""), w) == null) {
                 boolean asked = System.currentTimeMillis() < askedUntil;
                 askedUntil = 0;
                 NavListenerService.log("이어서 들음: \"" + s0 + "\"");
@@ -1133,17 +868,9 @@ final class WakeWord {
             String s0 = heard.get(hi);
             String s = s0.toLowerCase(java.util.Locale.ROOT).replace("high", "하이").replace("hi", "하이");
             // "하이 조아"만 불러도 인정. 짧은 "조아"·"좋아"는 가장 그럴듯한 첫 후보에서만 (아래 후보는 엉뚱한 말이 많음)
-            String rest = wakeRest(s.replaceAll("[\\s.,!?~·]", ""), w, hi == 0); // "하이, 좋아." → "하이좋아"
+            String rest = wakeRest(s.replace(" ", ""), w, hi == 0);
             if (rest == null) {
                 long nowL = System.currentTimeMillis();
-                if (hi == 0 && nowL < graceUntil && placeEnd(s0) && !HudActivity.command(s0)) {
-                    graceUntil = 0;
-                    NavListenerService.log("대답 시간 막 지남 — 장소 말이라 목적지로 봄: \"" + s0 + "\"");
-                    if (destResume != null) {
-                        destAnswer(s0);
-                    } else goDest(s0);
-                    return true;
-                }
                 if (nowL - lastMissLog > 20_000L) { // 무엇을 들었는지 기록 (못 알아들을 때 원인 찾기용, 20초에 한 줄)
                     lastMissLog = nowL;
                     NavListenerService.log("들렸지만 부르는 말 아님: \"" + s0 + "\"");
@@ -1161,11 +888,9 @@ final class WakeWord {
             // "조아야"만 부름 → 화면은 그대로 두고 소리로만 "네" 하고 다음 말을 기다림
             NavListenerService.log("부르기만 함 → 화면 그대로, 다음 말 기다림");
             long now = System.currentTimeMillis();
+            askedUntil = now + 12_000L; // "네" 하고 12초 기다림
+            followUntil = Math.max(followUntil, now + 12_000L);
             speak("네");
-            // "네"가 끝난 뒤부터 20초 기다림 (예전 12초는 구글 인식기가 다시 켜지는 시간까지 빠져서 짧았음 — "오송점"을 13초 뒤에 말해서 놓침)
-            askedUntil = Math.max(now, ttsUntil) + 20_000L;
-            followUntil = Math.max(followUntil, askedUntil);
-            graceUntil = askedUntil + 15_000L;
             again(900);
             return true;
         }
@@ -1209,8 +934,7 @@ final class WakeWord {
         int n = wake.length();
         if (n < 3) return null;
         for (int len = Math.max(2, n - 1); len <= n + 1; len++) {
-            // 비슷한 발음은 말 맨 앞에서만 (정확히 같은 말은 3글자 안쪽까지 인정) — "좋아요좋아요" 가운데가 "아이좋아"와 비슷하다고 반응하던 것 막음
-            for (int i = 0; i + len <= said.length() && i < 1; i++) {
+            for (int i = 0; i + len <= said.length() && i <= WAKE_MAX_POS; i++) {
                 String part = said.substring(i, i + len);
                 // "조아야"처럼 '야'로 끝나는 부르는 말은 비슷한 말도 '야'로 끝나야 함 ("좋아요"는 대화)
                 if (wake.endsWith("야") && !part.endsWith("야")) continue;
