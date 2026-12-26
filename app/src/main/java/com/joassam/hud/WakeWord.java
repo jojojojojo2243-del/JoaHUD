@@ -677,21 +677,31 @@ final class WakeWord {
     /** 장소로 가자는 말인가 ("대전역 가자", "집으로", "○○ 안내해 줘") */
     static boolean destLike(String s) {
         String t = s.replace(" ", "");
-        return t.matches(".*(가자|가줘|가주|가려|갈래|가고싶|안내|목적지|까지|으로|로가|집|회사|역|병원|마트|공항|휴게소|주유소|터미널|시청|학교|농장).*");
+        return t.matches(".*(가자|가줘|가주|가려|갈래|가고싶|안내|목적지|까지|으로|로가|집|회사|역|병원|마트|공항|휴게소|주유소|터미널|시청|학교|농장).*") || t.matches(".*점(으로)?$");
     }
 
     /** 부른 뒤 한 말을 못 알아들음 → 소리로 알리고 10초 더 기다림 */
     private void notUnderstood(String said) {
         NavListenerService.log("못 알아들음: \"" + said + "\" → 다시 말씀해 달라고 함");
         long now = System.currentTimeMillis();
-        askedUntil = now + 12_000L;
-        followUntil = Math.max(followUntil, now + 12_000L);
         speak("잘 못 알아들었어요. 다시 말씀해 주세요");
+        askedUntil = Math.max(now, ttsUntil) + 20_000L;
+        followUntil = Math.max(followUntil, askedUntil);
+        graceUntil = askedUntil + 15_000L;
         again(500);
     }
 
     // ───────── 시동 직후 HUD에서 말로 목적지 묻기 ─────────
     static volatile long destAskUntil = 0;
+    /** 대답 시간이 막 끝난 뒤 15초: 부르는 말 없이 "오송점", "대전역"처럼 장소로 끝나는 말만 대답으로 받아 줌 */
+    private long graceUntil = 0;
+
+    /** 장소 이름으로 끝나는 말 (대화 중 "오송까지 1시간" 같은 말은 안 잡히게 끝 글자로만 판단) */
+    static boolean placeEnd(String said) {
+        String t = said.replace(" ", "").replaceAll("[.,!?~]", "");
+        return t.length() >= 2 && t.length() <= 20
+                && t.matches(".*(점|역|터미널|공항|휴게소|병원|시청|마트|농장|가자|가줘|으로가|로가|으로안내|로안내)$");
+    }
     private String destResume = null;
 
     /** 듣는 중인 곳에 "어디로 갈까요?"를 맡김. 듣기 기능이 없거나 너무 뜨거워 쉬는 중이면 false */
@@ -707,11 +717,13 @@ final class WakeWord {
         String q = Weather.briefing() // 날씨 자료가 있으면 "지금 기온 3도, 비 와요. " 먼저
                 + (destResume != null ? "아까 가던 " + destResume + ", 계속 갈까요?" : "어디로 갈까요?");
         long now = System.currentTimeMillis();
-        destAskUntil = now + 16_000L + q.length() * 120L; // 묻는 말(날씨 브리핑 포함) + 대답 기다림 약 13초
         askedUntil = 0;
-        followUntil = Math.max(followUntil, destAskUntil);
         NavListenerService.log("HUD에서 목적지 물음: " + q);
         speak(q);
+        // 묻는 말(날씨 브리핑 포함)이 끝난 뒤부터 20초 기다림
+        destAskUntil = Math.max(now + 2000L, ttsUntil) + 20_000L;
+        followUntil = Math.max(followUntil, destAskUntil);
+        graceUntil = destAskUntil + 15_000L;
         again(800);
         h.postDelayed(() -> {
             if (destAskUntil > 0 && System.currentTimeMillis() >= destAskUntil) {
@@ -883,6 +895,14 @@ final class WakeWord {
             String rest = wakeRest(s.replace(" ", ""), w, hi == 0);
             if (rest == null) {
                 long nowL = System.currentTimeMillis();
+                if (hi == 0 && nowL < graceUntil && placeEnd(s0) && !HudActivity.command(s0)) {
+                    graceUntil = 0;
+                    NavListenerService.log("대답 시간 막 지남 — 장소 말이라 목적지로 봄: \"" + s0 + "\"");
+                    if (destResume != null) {
+                        destAnswer(s0);
+                    } else goDest(s0);
+                    return true;
+                }
                 if (nowL - lastMissLog > 20_000L) { // 무엇을 들었는지 기록 (못 알아들을 때 원인 찾기용, 20초에 한 줄)
                     lastMissLog = nowL;
                     NavListenerService.log("들렸지만 부르는 말 아님: \"" + s0 + "\"");
@@ -900,9 +920,11 @@ final class WakeWord {
             // "조아야"만 부름 → 화면은 그대로 두고 소리로만 "네" 하고 다음 말을 기다림
             NavListenerService.log("부르기만 함 → 화면 그대로, 다음 말 기다림");
             long now = System.currentTimeMillis();
-            askedUntil = now + 12_000L; // "네" 하고 12초 기다림
-            followUntil = Math.max(followUntil, now + 12_000L);
             speak("네");
+            // "네"가 끝난 뒤부터 20초 기다림 (예전 12초는 구글 인식기가 다시 켜지는 시간까지 빠져서 짧았음 — "오송점"을 13초 뒤에 말해서 놓침)
+            askedUntil = Math.max(now, ttsUntil) + 20_000L;
+            followUntil = Math.max(followUntil, askedUntil);
+            graceUntil = askedUntil + 15_000L;
             again(900);
             return true;
         }
