@@ -171,6 +171,13 @@ final class WakeWord {
 
     /** 앱이 음성으로 답하는 동안(ms) 미디어 소리를 켜 둠 */
     static volatile long ttsUntil = 0;
+    /**
+     * 듣기 기능 자신이 대답하는 동안("네", "다시 말씀해 주세요"…)만 귀를 닫음.
+     * HUD의 단속 경고(“300미터 앞 단속카메라…”)는 귀를 닫지 않고, 그 말과 같은 소리만 메아리로 버림.
+     * (예전엔 경고가 나올 때마다 5~7초씩 안 듣고, 끝난 뒤 1.2초 안에 들린 말은 내용과 상관없이 버려서
+     *  HUD 화면으로 운전할 때 경고가 잦으면 "하이 좋아"가 거의 안 먹혔음)
+     */
+    static volatile long replyUntil = 0;
     /** 앱이 마지막으로 소리 내어 한 말 (자기 목소리를 명령으로 다시 알아듣지 않게) */
     private static volatile String lastSaid = "";
     private static volatile long lastSaidAt = 0;
@@ -353,7 +360,7 @@ final class WakeWord {
         if (!on) return;
         alive();
         // 앱이 말하는 중("네" 등)엔 끝날 때까지 기다렸다가 들음
-        if (System.currentTimeMillis() < ttsUntil || (tts != null && ttsReady && tts.isSpeaking())) {
+        if (System.currentTimeMillis() < replyUntil || (tts != null && ttsReady && tts.isSpeaking())) {
             again(250);
             return;
         }
@@ -511,7 +518,7 @@ final class WakeWord {
             odStreak = 0;
             ArrayList<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
             long nowR = System.currentTimeMillis();
-            if (r != null && !r.isEmpty() && (nowR < ttsUntil + 1200 || isEcho(r.get(0)))) {
+            if (r != null && !r.isEmpty() && (nowR < replyUntil + 1200 || isEcho(r.get(0)))) {
                 // 앱이 방금 한 말(예: "블루투스가 안 켜졌어요")을 다시 듣고 명령으로 착각하지 않게 버림
                 NavListenerService.log("앱 자기 목소리라 무시: \"" + r.get(0) + "\"");
                 again(400);
@@ -532,7 +539,7 @@ final class WakeWord {
             String part = lastPartial;
             lastPartial = "";
             if ((e == SpeechRecognizer.ERROR_NO_MATCH || e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) && !part.isEmpty()
-                    && nowE > ttsUntil + 1200 && !isEcho(part)) {
+                    && nowE > replyUntil + 1200 && !isEcho(part)) {
                 NavListenerService.log("끝에 못 알아들음(" + e + ") → 중간에 들은 말로 판단: \"" + part + "\"");
                 ArrayList<String> one = new ArrayList<>();
                 one.add(part);
@@ -724,6 +731,7 @@ final class WakeWord {
     /** 운전 중엔 화면을 못 보니 소리로 대답: "네", "다시 말씀해 주세요" 등 */
     private void speak(String msg) {
         spoke(msg);
+        replyUntil = ttsUntil;
         musicMute(false); // '띵' 막으려 꺼 둔 미디어 소리를 먼저 켜야 대답이 들림
         if (sr != null) { // 대답하는 동안 인식기는 멈춤 (띠리링·자기 목소리 듣기 방지)
             selfCancelAt = System.currentTimeMillis();

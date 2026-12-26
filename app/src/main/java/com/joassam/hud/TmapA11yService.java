@@ -210,7 +210,7 @@ public class TmapA11yService extends AccessibilityService {
         TmapA11yService a = instance;
         if (a == null) return "접근성 권한이 꺼져 있어서 블루투스를 못 바꿔요";
         Boolean now = btOn(a);
-        if (want != null && now != null && want == now) return want ? "블루투스는 이미 켜져 있어요" : "블루투스는 이미 꺼져 있어요";
+        if (want != null && now != null && want.equals(now)) return want ? "블루투스는 이미 켜져 있어요" : "블루투스는 이미 꺼져 있어요";
         final boolean target = want != null ? want : !(now != null && now);
         a.handler.post(() -> a.btStart(target, done));
         return target ? "블루투스를 켤게요" : "블루투스를 끌게요";
