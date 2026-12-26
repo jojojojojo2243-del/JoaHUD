@@ -292,6 +292,7 @@ final class WakeWord {
         if (!on) return;
         if (tmapTalking()) { h.postDelayed(this.quietRestartRef(), 1000); return; }
         musicMute(true);
+        selfCancelAt = System.currentTimeMillis();
         try { if (sr != null) sr.cancel(); } catch (Exception ignored) { }
         h.postDelayed(this::listen, 150);
     };
@@ -306,6 +307,8 @@ final class WakeWord {
 
     /** 듣기가 멈춘 채로 남는 것 막기: 마지막으로 듣기를 시작하거나 인식기가 답한 시각 */
     private volatile long lastAlive = 0;
+    /** 앱이 일부러 인식기를 멈춘 시각 (그 직후 오류 5는 무시) */
+    private volatile long selfCancelAt = 0;
     private long musicWaitSince = 0;
     private long lastErrLog = 0;
     private long lastMissLog = 0;
@@ -429,7 +432,9 @@ final class WakeWord {
             sr.cancel();
             sr.startListening(i);
             h.removeCallbacks(quietRestart);
-            h.postDelayed(quietRestart, onDevice ? 30_000 : 3500);
+            // 구글 인식기: 예전엔 3.5초마다 강제로 끊고 다시 켜서 "하이 좋아"가 중간에 잘리거나 다시 켜지는 틈에 빠졌음
+            // → 8초로 늘림 (말이 없으면 구글 인식기가 스스로 끝내고 바로 다시 켜짐)
+            h.postDelayed(quietRestart, onDevice ? 30_000 : 8000);
             status = "'" + word(act.getSharedPreferences("hud", Activity.MODE_PRIVATE)) + "' 듣는 중";
         } catch (Exception e) {
             again(5000);
@@ -499,6 +504,9 @@ final class WakeWord {
         public void onError(int e) {
             alive();
             long nowE = System.currentTimeMillis();
+            // 앱이 일부러 멈춘(cancel) 직후 오는 오류 5는 고장이 아님 → 인식기를 부수고 새로 만들지 않음
+            // (예전엔 이걸 고장으로 보고 매번 새로 만들어서 다시 듣기까지 1~3초씩 귀가 막혔음)
+            if (e == SpeechRecognizer.ERROR_CLIENT && nowE - selfCancelAt < 1500) return;
             if (waitingAnswer()) // 대답을 기다리는 중엔 모든 실패를 기록 (못 알아들은 원인 찾기용)
                 NavListenerService.log("대답 못 들음: " + (e == SpeechRecognizer.ERROR_NO_MATCH ? "말을 못 알아들음(7)"
                         : e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT ? "말소리가 없었음(6)" : "인식 오류 " + e));
@@ -656,6 +664,7 @@ final class WakeWord {
         spoke(msg);
         musicMute(false); // '띵' 막으려 꺼 둔 미디어 소리를 먼저 켜야 대답이 들림
         if (sr != null) { // 대답하는 동안 인식기는 멈춤 (띠리링·자기 목소리 듣기 방지)
+            selfCancelAt = System.currentTimeMillis();
             try { sr.cancel(); } catch (Exception ignored) { }
         }
         if (tts != null && ttsReady) {
