@@ -432,9 +432,9 @@ final class WakeWord {
             sr.cancel();
             sr.startListening(i);
             h.removeCallbacks(quietRestart);
-            // 구글 인식기: 예전엔 3.5초마다 강제로 끊고 다시 켜서 "하이 좋아"가 중간에 잘리거나 다시 켜지는 틈에 빠졌음
-            // → 8초로 늘림 (말이 없으면 구글 인식기가 스스로 끝내고 바로 다시 켜짐)
-            h.postDelayed(quietRestart, onDevice ? 30_000 : 8000);
+            // 구글 인식기: 스스로 끝나기(약 5초) 전에 소리를 끈 채 앱이 먼저 끊어야 끝날 때 '띠링'이 안 남
+            // (8초로 늘렸더니 구글이 먼저 끝내며 띠링이 계속 남 → 3.5초로 되돌림. 말하기 시작하면 10초까지 안 끊음)
+            h.postDelayed(quietRestart, onDevice ? 30_000 : 3500);
             status = "'" + word(act.getSharedPreferences("hud", Activity.MODE_PRIVATE)) + "' 듣는 중";
         } catch (Exception e) {
             again(5000);
