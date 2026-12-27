@@ -64,6 +64,23 @@ class ScreenTest {
     }
 
     /** 시동 끄면 화면·서비스가 모두 사라지고, 다시 걸면 새로 뜨는지 */
+    /** 운전 화면이 켜진 채 음성 자료를 다 받으면, 앱을 껐다 켜지 않아도 듣기가 시작돼야 함 */
+    @Test fun modelArrivesWhileDriving() {
+        val app = RuntimeEnvironment.getApplication(); Prefs(app).ignition = false
+        shadowOf(app).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+        val loop = shadowOf(android.os.Looper.getMainLooper())
+        val s = Robolectric.buildService(DriveService::class.java).create().get()
+        s.onStartCommand(Intent().setAction(DriveService.DRIVE), 0, 1); loop.idleFor(Duration.ofSeconds(4))
+        assertEquals("음성 자료를 먼저 받아 주세요", DriveService.screen.ear)
+        val d = EarModel.dir(app).apply { mkdirs() }
+        mapOf("tokens.txt" to 315894L, "model.int8.onnx" to 239233841L).forEach { (n, z) -> java.io.RandomAccessFile(java.io.File(d, n), "rw").use { it.setLength(z) } }
+        repeat(30) { loop.idleFor(Duration.ofSeconds(1)); Thread.sleep(20) }
+        assertNotEquals("음성 자료를 먼저 받아 주세요", DriveService.screen.ear)
+        s.onStartCommand(Intent().setAction(DriveService.OFF), 0, 2); loop.idle()
+        assertFalse(DriveService.driving)
+        d.deleteRecursively()
+    }
+
     @Test fun ignition() {
         val app = RuntimeEnvironment.getApplication(); Prefs(app).ignition = true
         org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true)

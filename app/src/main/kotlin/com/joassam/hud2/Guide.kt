@@ -110,15 +110,21 @@ class Guide(private val online: () -> Boolean, private val changed: (Nav) -> Uni
     private var job = 0 // 새 요청이나 종료 뒤에 늦게 온 답을 버리려고 셈
 
     /** 인증하고 목적지 없는 안전운전 안내부터 시작. 시동 직후엔 인터넷이 늦게 잡히므로 될 때까지 다시 해 봄 */
-    fun open(key: String, version: String) {
+    fun open(key: () -> String, version: String) {
         if (on) return
-        if (key.isEmpty()) { message("카카오 네이티브 앱 키를 설정에 넣어 주세요"); return }
         on = true
         connect(key, version, ++job, "")
     }
 
-    private fun connect(key: String, version: String, my: Int, before: String) {
+    /** 키는 할 때마다 새로 읽음. 운전 화면이 켜진 채 키를 넣거나 고쳐도 바로 쓰임 */
+    private fun connect(key: () -> String, version: String, my: Int, before: String) {
         if (!on || my != job) return
+        val k = key()
+        if (k.isEmpty()) {
+            val m = "카카오 네이티브 앱 키를 설정에 넣어 주세요"
+            if (m != before) message(m)
+            main.postDelayed({ connect(key, version, my, m) }, RETRY); return
+        }
         var answered = false
         fun fail(m: String) {
             if (answered) return
@@ -130,7 +136,7 @@ class Guide(private val online: () -> Boolean, private val changed: (Nav) -> Uni
         }
         main.postDelayed({ fail("카카오 길안내가 아직 연결되지 않습니다. 인터넷을 확인해 주세요") }, 20_000)
         try {
-            KNSDK.initializeWithAppKey(key, version, null, null, KNLanguageType.KNLanguageType_KOREAN) { e ->
+            KNSDK.initializeWithAppKey(k, version, null, null, KNLanguageType.KNLanguageType_KOREAN) { e ->
                 main.post {
                     if (!on || my != job || ready) return@post
                     if (e != null) fail(explain(e))
@@ -140,14 +146,18 @@ class Guide(private val online: () -> Boolean, private val changed: (Nav) -> Uni
         } catch (t: Throwable) { fail("길안내 시작 오류: ${t.javaClass.simpleName} ${t.message}") }
     }
 
+    private var lastError = ""
     private var ready = false
     private companion object { const val RETRY = 15_000L }
     val connected get() = ready
 
     private fun explain(e: KNError): String {
-        Log2.add("카카오 오류 ${e.code} ${e.msg}")
+        val raw = "카카오 오류 ${e.code} ${e.msg}"
+        if (raw != lastError) { lastError = raw; Log2.add(raw) } // 같은 오류가 기록을 다 채우지 않게 함
         return when (e.code) {
-            "C103" -> "카카오가 연결을 거절했습니다. 네이티브 앱 키, 패키지 이름, 키 해시를 확인해 주세요 (오류 C103)"
+            // 뒤에 이유가 붙으면 카카오가 거절한 것이고, 없으면 통신 문제 (카카오모빌리티 답변, devtalk 151695)
+            "C103" -> if (e.msg.orEmpty().trim().endsWith("Failed")) "카카오와 통신하지 못했습니다. 다시 연결해 봅니다 (오류 C103)"
+                else "카카오가 연결을 거절했습니다. 네이티브 앱 키, 패키지 이름, 키 해시를 확인해 주세요\n원문: C103 ${e.msg}"
             "C302" -> "위치 권한이 필요합니다 (오류 C302)"
             else -> "카카오 길안내 오류 ${e.code}\n원문: ${e.msg}"
         }

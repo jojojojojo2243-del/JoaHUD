@@ -97,7 +97,7 @@ class DriveService : Service() {
     private fun startDrive() {
         main.removeCallbacks(offLater)
         val ok = foreground(true)
-        if (driving) return
+        if (driving) { startEar(); if (has(Manifest.permission.ACCESS_FINE_LOCATION)) guide.open(prefs::nativeKey, BuildConfig.VERSION_NAME); return }
         driving = true
         Log2.add("운전 시작")
         main.removeCallbacks(install); main.postDelayed(lookUpdate, UPDATE_FIRST)
@@ -112,19 +112,30 @@ class DriveService : Service() {
             @Deprecated("") override fun onError(id: String) { spoken() }
             override fun onStop(id: String, i: Boolean) { spoken() }
         })
-        when {
-            !has(Manifest.permission.RECORD_AUDIO) -> set { copy(ear = "마이크 권한 없음") }
-            !EarModel.ready(this) -> set { copy(ear = "음성 자료를 먼저 받아 주세요") }
-            else -> ear = Ear(this, ::heard) { s -> set { copy(ear = s) } }.also { it.start() }
-        }
-        if (has(Manifest.permission.ACCESS_FINE_LOCATION)) guide.open(prefs.nativeKey, BuildConfig.VERSION_NAME)
+        startEar()
+        if (has(Manifest.permission.ACCESS_FINE_LOCATION)) guide.open(prefs::nativeKey, BuildConfig.VERSION_NAME)
         else tell("위치 권한이 필요합니다", false)
+    }
+
+    /** 권한이나 음성 자료가 아직 없으면, 준비될 때까지 3초마다 다시 보고 듣기를 시작함 */
+    private val startEar: Runnable = Runnable { startEar() }
+    private fun startEar() {
+        main.removeCallbacks(startEar)
+        if (!driving || ear != null) return
+        val wait = when {
+            !has(Manifest.permission.RECORD_AUDIO) -> "마이크 권한 없음"
+            !EarModel.ready(this) -> if (EarModel.busy) "음성 자료 ${EarModel.status}" else "음성 자료를 먼저 받아 주세요"
+            else -> null
+        }
+        if (wait == null) { ear = Ear(this, ::heard) { s -> set { copy(ear = s) } }.also { it.start() }; return }
+        if (screen.ear != wait) set { copy(ear = wait) }
+        main.postDelayed(startEar, 3000)
     }
 
     /** 듣기, 안내, 위치, 화면을 한꺼번에 끔. 다음 시동에 아무것도 남지 않게 함 */
     private fun stopDrive(why: String) {
         main.removeCallbacks(offLater); main.removeCallbacks(clearMessage); main.removeCallbacks(endAnswer)
-        main.removeCallbacks(lookUpdate)
+        main.removeCallbacks(lookUpdate); main.removeCallbacks(startEar)
         if (driving) { Log2.add("운전 끝: $why"); main.postDelayed(install, INSTALL_WAIT) }
         driving = false; search++; answerUntil = 0
         ear?.stop(); ear = null
