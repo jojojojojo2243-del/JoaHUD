@@ -32,6 +32,8 @@ class MainActivity : Activity() {
     private lateinit var perms: TextView
     private lateinit var model: TextView
     private lateinit var update: TextView
+    private lateinit var fav: EditText
+    private lateinit var favCount: TextView
     private val tick = object : Runnable { override fun run() { refresh(); box.postDelayed(this, 1000) } }
 
     override fun onCreate(b: Bundle?) {
@@ -73,9 +75,19 @@ class MainActivity : Activity() {
         button("음성 자료 받기") { EarModel.fetch(this); refresh() }
 
         head("5. 자주 가는 곳 (선택)")
-        text("한 줄에 하나씩 \"집=주소\"처럼 적어 주세요. 이 폰에만 저장합니다.", 15f)
-        val fav = field("집=주소", prefs.favorites, false)
-        button("자주 가는 곳 저장") { prefs.favorites = fav.text.toString(); toast("저장했습니다") }
+        text("저장한 이름을 말하면 그 주소로 안내합니다. 한 줄에 하나씩 \"집=주소\"처럼 적거나 엑셀로 불러오세요. 이 폰에만 저장합니다.", 15f)
+        favCount = text("", 15f)
+        fav = field("집=주소", prefs.favorites, false).apply {
+            maxLines = 10
+            setOnTouchListener { v, _ -> v.parent.requestDisallowInterceptTouchEvent(v.canScrollVertically(1) || v.canScrollVertically(-1)); false }
+        }
+        button("자주 가는 곳 저장") { prefs.favorites = fav.text.toString(); refresh(); toast("${Favs.parse(prefs.favorites).size}곳을 저장했습니다") }
+        button("엑셀 파일로 불러오기 (A열 이름, B열 주소)") {
+            runCatching {
+                @Suppress("DEPRECATION")
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), PICK)
+            }.onFailure { toast("파일 고르는 화면을 열지 못했습니다") }
+        }
 
         head("6. 시작")
         check("유리에 비추도록 좌우 뒤집기", prefs.mirror) { prefs.mirror = it }
@@ -117,6 +129,27 @@ class MainActivity : Activity() {
         if (!DriveService.driving) Update.check(this)
     }
 
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(req: Int, res: Int, data: Intent?) {
+        val u = data?.data
+        if (req != PICK || res != RESULT_OK || u == null) return
+        Thread {
+            val r = runCatching {
+                val b = contentResolver.openInputStream(u)!!.use { it.readBytes() }
+                FavImport.parse(b, "").map { Fav(it[0], it[1]) }
+            }
+            runOnUiThread { r.onSuccess(::take).onFailure { toast("불러오지 못했습니다. 엑셀(.xlsx) 파일인지 확인해 주세요\n원문: ${it.message ?: it.javaClass.simpleName}") } }
+        }.start()
+    }
+
+    /** 불러온 목록을 지금 목록에 더해 저장 */
+    internal fun take(l: List<Fav>) {
+        if (l.isEmpty()) { toast("읽은 곳이 없습니다. A열이 이름, B열이 주소인지 확인해 주세요"); return }
+        prefs.favorites = Favs.merge(fav.text.toString(), l)
+        fav.setText(prefs.favorites); refresh()
+        toast("엑셀에서 ${l.size}곳을 불러왔습니다. 같은 이름은 새 주소로 바꿨습니다")
+    }
+
     override fun onResume() { super.onResume(); tick.run() }
     override fun onPause() { box.removeCallbacks(tick); super.onPause() }
 
@@ -125,6 +158,8 @@ class MainActivity : Activity() {
 
     private fun refresh() {
         keys.text = mark(prefs.nativeKey.isNotEmpty(), "네이티브 앱 키") + "\n" + mark(prefs.restKey.isNotEmpty(), "REST API 키")
+        val n = Favs.parse(prefs.favorites).size
+        favCount.text = if (n > 0) "✓ ${n}곳 저장되어 있습니다" else "아직 저장한 곳이 없습니다"
         perms.text = listOf(mark(has(Manifest.permission.ACCESS_FINE_LOCATION), "위치"), mark(has(Manifest.permission.RECORD_AUDIO), "마이크"),
             mark(Settings.canDrawOverlays(this), "다른 앱 위에 표시")).joinToString("\n")
         update.text = mark(packageManager.canRequestPackageInstalls(), "설치 허용") + "\n지금 버전 ${BuildConfig.VERSION_CODE}. ${Update.status}"
@@ -153,6 +188,7 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        private const val PICK = 7
         const val LICENSES = "sherpa-onnx (k2-fsa, Apache-2.0)\nONNX Runtime (Microsoft, MIT)\nSilero VAD (MIT)\nSenseVoiceSmall (Alibaba FunASR, FunASR Model License 1.1)\n카카오내비 길찾기 SDK (카카오모빌리티)"
     }
 }

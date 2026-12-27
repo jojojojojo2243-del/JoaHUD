@@ -208,13 +208,20 @@ class DriveService : Service() {
         Log2.add("들음: $t" + if (call != null) " → 부름" else if (waiting) " → 대답" else "")
         when {
             call == "" -> ask("네, 어디로 갈까요?")
-            call != null -> act(Words.command(call))
-            waiting && screen.list.isNotEmpty() -> Words.pick(t)?.let { choose(it - 1) } ?: when (val c = Words.command(t, strict = true)) {
+            call != null -> act(order(call))
+            waiting && screen.list.isNotEmpty() -> Words.pick(t)?.let { choose(it - 1) } ?: when (val c = order(t, strict = true)) {
                 null -> {}
                 else -> act(c)
             }
-            waiting -> act(Words.command(t))
+            waiting -> act(order(t))
         }
+    }
+
+    /** 저장한 이름이 먼저. "본가"의 "가"를 "가자"로 잘못 떼거나 한 글자 "집"을 흘려듣지 않게 함 */
+    internal fun order(t: String, strict: Boolean = false): Cmd? {
+        val c = Words.command(t, strict)
+        if (c !is Cmd.Go && (c != null || strict)) return c
+        return Favs.exact(t, Favs.parse(prefs.favorites))?.let { Cmd.Go(it.name) } ?: c
     }
 
     private fun ask(q: String) {
@@ -249,8 +256,8 @@ class DriveService : Service() {
 
     fun find(place: String) {
         val my = ++search
-        val fav = prefs.favorites.lines().map { it.split("=", limit = 2) }
-            .firstOrNull { it.size == 2 && it[1].isNotBlank() && Words.flat(it[0]) == Words.flat(place) }
+        val favs = Favs.parse(prefs.favorites)
+        val fav = Favs.exact(place, favs)
         val key = prefs.restKey
         if (key.isEmpty()) { tell("카카오 REST API 키를 설정에 넣어 주세요", false); return }
         set { copy(message = "'$place' 찾는 중", list = emptyList()) }
@@ -258,18 +265,16 @@ class DriveService : Service() {
         val lat = here?.latitude; val lon = here?.longitude
         Thread {
             val r = runCatching {
-                val p = Places(key)
-                if (fav != null) p.address(fav[1].trim()).ifEmpty { p.find(fav[1].trim(), lat, lon) }.take(1).map { it.copy(name = fav[0].trim()) }
-                else p.find(place, lat, lon)
+                look(Places(key), place, fav, favs, lat, lon)
             }
             main.post {
                 if (my != search || !driving) return@post
-                val l = r.getOrElse { e ->
+                val (one, l) = r.getOrElse { e ->
                     Log2.add("장소 찾기 오류: ${e.javaClass.simpleName} ${e.message}")
                     tell(if (e is PlaceError) e.message!! else "인터넷 연결이 안 되어 찾지 못했습니다", e !is PlaceError); return@post
                 }
-                val one = if (fav != null) l.firstOrNull() else Places.sure(place, l)
                 when {
+                    l.isEmpty() && fav != null -> tell("저장한 '${fav.name}'의 주소를 카카오에서 찾지 못했습니다. 설정에서 주소를 확인해 주세요")
                     l.isEmpty() -> tell("'$place'를 찾지 못했습니다. 다시 불러서 말씀해 주세요")
                     one != null -> go(one)
                     else -> { set { copy(list = l, listening = true) }; tell("몇 번으로 갈까요?"); waitAnswer(30_000) }
@@ -307,6 +312,19 @@ class DriveService : Service() {
     private fun set(f: Screen.() -> Screen) { screen = screen.f(); changed() }
 
     companion object {
+        /** (바로 떠날 곳, 고를 목록). 저장한 이름 그대로면 바로, 비슷하면 저장한 곳을 목록 맨 위에 놓고 물어봄 */
+        internal fun look(p: Places, said: String, fav: Fav?, favs: List<Fav>, lat: Double?, lon: Double?): Pair<Place?, List<Place>> {
+            if (fav != null) {
+                Favs.place(p, fav)?.let { return it to listOf(it) }
+                // 주소로 못 찾으면 비슷한 곳을 보여 주고 고르게 함
+                val l = p.find(fav.address, lat, lon)
+                return Places.sure(fav.address, l) to l
+            }
+            val near = Favs.near(said, favs).mapNotNull { Favs.place(p, it) }
+            val l = p.find(said, lat, lon)
+            return if (near.isEmpty()) Places.sure(said, l) to l else null to (near + l).take(4)
+        }
+
         const val DRIVE = "drive"; const val OFF = "off"
         const val OFF_WAIT = 5000L // 시동 걸 때 전기가 잠깐 끊겨도 꺼지지 않게 기다림
         @Volatile var driving = false; private set

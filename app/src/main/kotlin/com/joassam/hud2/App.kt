@@ -25,6 +25,15 @@ class Prefs(c: Context) {
     var restKey by Str("rest_key")
     /** 자주 가는 곳: 한 줄에 하나씩 "집=주소" */
     var favorites by Str("favorites")
+    init {
+        // 예전 앱에서 엑셀로 넣은 목록을 한 번만 이어받음. 예전 저장분은 지우지 않고 그대로 둠
+        if (!p.getBoolean("favs_taken", false)) {
+            val before = Favs.parse(old.getString("favs", "") ?: "")
+            val all = if (before.isEmpty()) favorites else Favs.merge(Favs.merge("", before), Favs.parse(favorites))
+            p.edit().putString("favorites", all).putBoolean("favs_taken", true).apply()
+            if (before.isNotEmpty()) Log2.add("예전 앱의 자주 가는 곳 ${before.size}곳을 이어받음")
+        }
+    }
     var mirror: Boolean
         get() = p.getBoolean("mirror", old.getBoolean("mirror_h", true))
         set(v) = p.edit().putBoolean("mirror", v).apply()

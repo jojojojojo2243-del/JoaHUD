@@ -53,7 +53,11 @@ class ScreenTest {
 
     @Test @Config(sdk = [34], qualifiers = "ko-rKR-w360dp-h1700dp-port-xhdpi")
     fun settings() {
+        val app = RuntimeEnvironment.getApplication()
+        app.getSharedPreferences("hud", 0).edit().putString("favs", (1..30).joinToString("\n") { "시험 장소 $it=시험시 시험길 $it" }).commit()
         val a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        a.take(listOf(Fav("시험 장소 1", "시험시 바뀐길 1"), Fav("새 가게", "시험시 새길 2")))
+        assertEquals(31, Favs.parse(Prefs(app).favorites).size); assertEquals("시험시 바뀐길 1", Favs.parse(Prefs(app).favorites)[0].address)
         val root = a.findViewById<ViewGroup>(android.R.id.content)
         fun all(v: View): List<View> = listOf(v) + if (v is ViewGroup) (0 until v.childCount).flatMap { all(v.getChildAt(it)) } else listOf()
         shot(all(root).first { it is android.widget.ScrollView }, "8_설정")
