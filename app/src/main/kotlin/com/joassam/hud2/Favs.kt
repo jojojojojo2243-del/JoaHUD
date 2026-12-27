@@ -4,7 +4,7 @@ package com.joassam.hud2
 data class Fav(val name: String, val address: String)
 
 object Favs {
-    private val GO = Regex("^(으로|로|에)?(안내해줘|안내해|안내|가줘|가자|갈래|가|찾아줘|찾아)?(요)?$")
+    private val GO = Regex("^(으로|로|에)?(안내해줘|안내해|안내|가줘|가자고|가자|갈래|가|찾아줘|찾아)?(요)?$")
 
     fun parse(text: String): List<Fav> = text.lines().mapNotNull {
         val i = it.indexOf('=')

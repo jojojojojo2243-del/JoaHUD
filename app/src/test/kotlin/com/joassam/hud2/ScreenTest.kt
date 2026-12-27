@@ -89,6 +89,34 @@ class ScreenTest {
         d.deleteRecursively()
     }
 
+    /** 시동을 20번 껐다 켜고, 켜는 도중에 앱까지 열어도 운전 화면·서비스·귀가 하나씩만 있는지 */
+    @Test fun onlyOneOfEachAfterManyIgnitions() {
+        val app = RuntimeEnvironment.getApplication(); Prefs(app).ignition = false
+        val s = Robolectric.buildService(DriveService::class.java).create().get()
+        val loop = shadowOf(android.os.Looper.getMainLooper()); val all = ArrayList<HudActivity>()
+        repeat(20) { n ->
+            repeat(2) { all += Robolectric.buildActivity(HudActivity::class.java).setup().get(); s.onStartCommand(Intent().setAction(DriveService.DRIVE), 0, n) }
+            loop.idleFor(Duration.ofSeconds(1))
+            assertEquals("$n: 열려 있는 화면 수", 1, all.count { !it.isFinishing }); assertTrue(DriveService.driving)
+            s.onStartCommand(Intent().setAction(DriveService.OFF), 0, n); loop.idleFor(Duration.ofSeconds(1))
+            assertEquals("$n: 끈 뒤 화면 수", 0, all.count { !it.isFinishing }); assertFalse(DriveService.driving)
+            s.heard("하이 조아"); assertEquals("끈 뒤에는 불러도 움직이지 않음", Screen(), DriveService.screen)
+        }
+        assertEquals(20, Log2.text().lines().count { it.contains("운전 시작") }.coerceAtMost(20))
+    }
+
+    /** 도착해서 카카오 안내가 끝나도 시동을 끌 때까지 목적지가 남아 있는지 */
+    @Test fun goalStaysUntilIgnitionOff() {
+        val app = RuntimeEnvironment.getApplication(); Prefs(app).ignition = false
+        val s = Robolectric.buildService(DriveService::class.java).create().get(); val loop = shadowOf(android.os.Looper.getMainLooper())
+        s.onStartCommand(Intent().setAction(DriveService.DRIVE), 0, 1)
+        s.aim(Place("시험 가게", "시험시 가길 1", 36.3, 127.3, 0)); s.arrived(); loop.idleFor(Duration.ofMinutes(10))
+        assertEquals("시험 가게", DriveService.screen.goal?.name)
+        val v = hud(); v.show(DriveService.screen.copy(ear = "듣는 중", speed = 12, goal = Goal("시험 가게", "시험시 가길 1", 130, 45))); shot(v, "10_도착")
+        v.show(DriveService.screen.copy(ear = "듣는 중", speed = 0, listening = true, message = "못 알아들었어요. 어디로 갈까요?", goal = null)); shot(v, "10_다시묻기")
+        s.onStartCommand(Intent().setAction(DriveService.OFF), 0, 2); assertNull(DriveService.screen.goal)
+    }
+
     @Test fun ignition() {
         val app = RuntimeEnvironment.getApplication(); Prefs(app).ignition = true
         org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true)

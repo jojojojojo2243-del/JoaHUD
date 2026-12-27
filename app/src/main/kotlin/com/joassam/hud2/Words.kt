@@ -19,6 +19,8 @@ sealed interface Cmd {
     data object AllOff : Cmd
     data object Left : Cmd
     data object Help : Cmd
+    /** "가자"만 들림: 어디인지 다시 물어야 함 */
+    data object Where : Cmd
     /** 목적지를 다시 말하기 */
     data object Again : Cmd
     /** 목록을 다시 읽어 주기 */
@@ -28,9 +30,22 @@ sealed interface Cmd {
 }
 
 object Words {
-    private val CALL = Regex("^(하이|하의|헤이|아이|카이|차이|파이|하|이)(좋아|조아|좋와|조와|초아|조화|즈와)")
-    private val SURE = Regex("^(하이|하의|헤이|카이)")
-    private val GO = Regex("(으로|로|에)?(안내해줘|안내해|안내|가줘|가자|갈래|가|하자|과자|찾아줘|찾아)(요)?$")
+    private const val JOA = "(좋아|조아|좋와|조와|초아|조화|즈와|즈아|저아|주아|죠아)"
+    private val CALL = Regex("^(하이|하의|헤이|화이|아이|카이|차이|파이|하|이)$JOA")
+    private val SURE = Regex("^(하이|하의|헤이|화이|카이)")
+    /** 실제 차에서 "하이 조아"가 "아 좋아", "は 좋아", "あ 좋아は"로 적혔음. 그 말만 했을 때 부른 것으로 봄 */
+    private val ALONE = Regex("^((하이|하의|헤이|화이|아이|카이|차이|파이|하|이|아|애|헤)$JOA[아하]*)+$|^(하이|하의|헤이|화이|카이)(좋|조|초|즈|좋아요|조아야|좋아야|조아요)$")
+    private val WEAK = Regex("^[아애]$JOA")
+    /** "하이"가 잘려 "좋아"만 적힌 것 (시험에서 부름의 30%). 부름을 놓치지 않는 쪽을 골라 대답하되, 말이 없으면 조용히 그만둠 */
+    private val UNSURE = Regex("^[아애]?$JOA[아하]*$")
+    /** 이어서 두 번 들릴 때만 부른 것으로 봄 */
+    private val HALF = Regex("^(하이|하의|헤이)$|^$JOA[야요]$|^(하이|하의|헤이)(아|야)$")
+    private val INSIDE = Regex("(하이|하의|헤이|화이|카이)\\s*$JOA")
+    private val KANA = mapOf('は' to "하", 'ハ' to "하", 'い' to "이", 'イ' to "이", 'あ' to "아", 'ア' to "아", 'え' to "에", 'エ' to "에", 'へ' to "헤", 'ヘ' to "헤")
+    private val VERB = Regex("^(그럼|이제|빨리|자)?(으로|로)?(가자고|가자|가줘|가|갈래|출발|출발해|안내|안내해|안내해줘|찾아줘|찾아)(요)?$")
+    private val WRONG = Regex("^(아니|아냐|아니야|아니요)*(거기|그거|그게|여기|이거|그곳|그쪽|거기가)?(말고|아니고|아니라|아니야|아닌데)(요)?")
+    private val NO = Regex("^(아니|아냐|아니야|아니요|아니아니)$")
+    private val GO = Regex("(으로|로|에)?(안내해줘|안내해|안내|가줘|가자고|가자|갈래|가|하자|과자|찾아줘|찾아)(요)?$")
     private val STOP = Regex("^(길)?안내(종료|끝|그만|꺼|취소|중지)(해|해줘|줘)?$|^(그만|종료)(해|해줘)?$")
     private val CANCEL = Regex("^(취소|아니|아니야|됐어|닫아)(해|해줘|요)?$")
     private val NUM = listOf(
@@ -38,7 +53,7 @@ object Words {
         Regex("^(2|이|두)(번|번째|째)?(으로|로)?(가자|가|선택)?$"),
         Regex("^(3|삼|세)(번|번째|째)?(으로|로)?(가자|가|선택)?$")
     )
-    private val YES = Regex("^(네|예|응|어|그래|맞아|맞습니다|좋아|꺼|끄자|가자)(요|줘)?$")
+    private val YES = Regex("^(아|어|음)?(네|예|응|어|그래|맞아|맞습니다|좋아|꺼|끄자|가자)(요|줘)?$")
 
     /** 운전 중 조작. 말 전체가 꼭 맞을 때만 받아들여서 장소 이름과 헷갈리지 않게 함 */
     private val CONTROL: List<Pair<Regex, Cmd>> = run {
@@ -63,21 +78,71 @@ object Words {
         ).map { Regex(it.first) to it.second }
     }
 
-    fun flat(s: String) = s.replace(Regex("[^가-힣0-9A-Za-z]"), "")
+    /** 엔진이 가끔 일본 글자로 적는 것을 소리대로 한글로 바꿈 */
+    fun plain(s: String) = buildString { for (c in s) append(KANA[c] ?: c) }
+
+    fun flat(s: String) = plain(s).replace(Regex("[^가-힣0-9A-Za-z]"), "")
 
     /** null = 부른 게 아님, "" = 부르기만 함, 그 밖 = 이어서 한 말 */
     fun afterCall(raw: String): String? {
         val t = flat(raw)
+        if (ALONE.matches(t) || UNSURE.matches(t)) return ""
+        // "아 좋아 …"는 흔한 말이라, 뒤가 명령이어도 바로 하지 않고 되물음
+        WEAK.find(t)?.let { return if (command(t.substring(it.range.last + 1), strict = true) != null) "" else null }
         val m = CALL.find(t) ?: return null
         val rest = t.substring(m.range.last + 1)
         if (rest.all { it == '아' }) return "" // "조아아"처럼 끌어 부름. "아주대병원"의 "아"는 떼지 않음
         // 이어진 말이 명령일 때만 받아들임 → "사이 좋아 보여", "이 조화 예쁘다"에 반응하지 않음
         if (command(rest, strict = true) != null) return restSpaced(raw, rest)
-        return if (SURE.containsMatchIn(t) && rest.length >= 2 && !rest.endsWith("요") && !rest.endsWith("다") && !rest.startsWith("보")) "" else null
+        return if (SURE.containsMatchIn(t) && rest.length in 2..12 && !Regex("^(이)?(라고|라는|하고|라니)").containsMatchIn(rest) && !rest.endsWith("요") && !rest.endsWith("다") && !rest.startsWith("보")) "" else null
+    }
+
+    fun unsure(raw: String) = UNSURE.matches(flat(raw))
+    fun half(raw: String) = HALF.matches(flat(raw))
+
+    /** 카카오 안내 소리와 겹친 말에서 부른 부분만 찾음 */
+    fun callInside(raw: String): String? = INSIDE.findAll(plain(raw)).lastOrNull()?.let { plain(raw).substring(it.range.first) } ?: raw.takeIf { afterCall(it) != null }
+
+    /** "아니, 거기 말고 …": 틀렸다는 말이면 그 뒤의 말("" = 틀렸다고만 함), 아니면 null */
+    fun wrong(raw: String): String? {
+        val t = flat(raw)
+        if (NO.matches(t)) return ""
+        val m = WRONG.find(t) ?: return Regex("^\\s*(?:아니|아냐|아니야|아니요)[\\s,.]+(.{2,})$|^.{2,}\\s말고[\\s,.]+(.{2,})$")
+            .find(raw)?.let { it.groupValues[1] + it.groupValues[2] }
+        return restSpaced(raw, t.substring(m.range.last + 1))
+    }
+    fun no(raw: String) = NO.matches(flat(raw))
+
+    /** 들린 말의 앞에서 앱이 방금 한 말(prompt)을 떼어 냄. 조금 다르게 적혀도 뗌 */
+    fun withoutEcho(raw: String, prompt: String): String {
+        val t = flat(raw); val p = flat(prompt)
+        if (t.isEmpty() || p.isEmpty()) return raw
+        var row = IntArray(p.length + 1) // prompt 어디서 시작해도 됨
+        var best = 0.0; var cut = 0
+        for (i in t.indices) {
+            val q = IntArray(p.length + 1); q[0] = i + 1
+            for (j in p.indices) q[j + 1] = minOf(row[j + 1] + 1, q[j] + 1, row[j] + if (t[i] == p[j]) 0 else 1)
+            row = q
+            val score = (i + 1) - 2.5 * row.min()
+            if (score > best) { best = score; cut = i + 1 }
+        }
+        return restSpaced(raw, t.substring(cut))
+    }
+
+    /** 앱 말이 끝난 직후: 스피커에 남은 끝소리("요", "까요")만 뗌. "요리집"의 "요"는 떼지 않음 */
+    fun withoutTail(raw: String, prompt: String): String {
+        val t = flat(raw); val p = flat(prompt)
+        if (p.endsWith(t)) return ""
+        for (n in minOf(6, p.length) downTo 1) {
+            val e = p.takeLast(n)
+            if (t.startsWith(e) && (n >= 2 || Regex("^\\s*${Regex.escape(e)}[\\s,.?]").containsMatchIn(raw))) return restSpaced(raw, t.substring(n))
+        }
+        return raw
     }
 
     /** 띄어쓰기를 살려서 돌려줌 (장소 검색은 띄어쓰기가 있으면 더 잘 됨) */
     private fun restSpaced(raw: String, rest: String): String {
+        if (rest.isEmpty()) return ""
         var left = rest.length
         var i = raw.length
         while (i > 0 && left > 0) {
@@ -94,6 +159,7 @@ object Words {
         if (STOP.matches(t)) return Cmd.StopGuide
         if (CANCEL.matches(t)) return Cmd.Cancel
         CONTROL.firstOrNull { it.first.matches(t) }?.let { return it.second }
+        if (VERB.matches(t)) return if (strict) null else Cmd.Where
         val m = GO.find(t)
         if (m != null && m.range.first >= 1) {
             val n = m.range.first
@@ -110,6 +176,9 @@ object Words {
         val i = NUM.indexOfFirst { it.matches(t) }
         return if (i >= 0) i + 1 else null
     }
+
+    /** 말이 끝났다는 표시("가자", "안내해 줘")가 있는지. 없으면 뒷말을 잠깐 더 기다림 */
+    fun ended(raw: String): Boolean { val t = flat(raw); return VERB.matches(t) || GO.find(t)?.let { it.range.first >= 1 && it.value.length >= 2 } == true }
 
     fun yes(raw: String) = YES.matches(flat(raw))
 

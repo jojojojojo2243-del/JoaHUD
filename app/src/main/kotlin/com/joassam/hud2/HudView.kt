@@ -83,7 +83,15 @@ class HudView(c: Context) : View(c) {
             val rows = listOf(n.road, next, left).filter { it.isNotEmpty() }.toMutableList()
             for (x in listOf(next, n.road)) if (rows.size > fit) rows.remove(x)
             rows.take(maxOf(fit, 1)).forEachIndexed { i, t -> text(c, t, m, h * 0.41f + step * (i + 0.92f), size, Color.WHITE, mid - m) }
-        } else text(c, if (n.guiding) "길안내를 준비하는 중" else "\"하이 조아\" 하고 불러 주세요", m, h * 0.3f, h * 0.12f, Color.WHITE, mid - m)
+        } else if (s.goal != null) {
+            val g = s.goal!!; val r = h * 0.18f
+            if (g.angle != null) arrow(c, m + r, h * 0.23f, r, g.angle)
+            val tx = if (g.angle != null) m + r * 2.25f else m
+            text(c, if (g.meters < 0) "목적지" else meters(g.meters), tx, h * 0.21f, h * 0.2f, GREEN, mid - tx)
+            text(c, "목적지 근처", tx, h * 0.375f, h * 0.13f, Color.WHITE, mid - tx)
+            text(c, g.name, m, h * 0.55f, minOf(h * 0.13f * k, h * 0.16f), Color.WHITE, mid - m)
+            if (note.isEmpty()) text(c, g.address, m, h * 0.71f, h * 0.1f, DIM, mid - m)
+        } else text(c, if (n.guiding) "길안내를 준비하는 중" else if (s.listening) "듣고 있습니다" else "\"하이 조아\" 하고 불러 주세요", m, h * 0.3f, h * 0.12f, Color.WHITE, mid - m)
         // 오른쪽: 속도와 단속
         val over = n.limit > 0 && s.speed > n.limit
         val right = w - m; val x0 = mid + m

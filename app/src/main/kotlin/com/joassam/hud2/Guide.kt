@@ -97,7 +97,8 @@ object Turns {
 }
 
 /** 카카오 길안내 SDK를 다루는 곳. 밖으로 나가는 것: 위치와 목적지 (카카오모빌리티로) */
-class Guide(private val online: () -> Boolean, private val changed: (Nav) -> Unit, private val message: (String) -> Unit, private val ended: () -> Unit) :
+class Guide(private val online: () -> Boolean, private val changed: (Nav) -> Unit, private val message: (String) -> Unit, private val ended: () -> Unit, private val speaking: (Boolean) -> Unit = {}, private val quiet: () -> Boolean = { false },
+            private val where: () -> Pair<Double, Double>? = { null }) :
     KNGuidance_GuideStateDelegate, KNGuidance_LocationGuideDelegate, KNGuidance_RouteGuideDelegate,
     KNGuidance_SafetyGuideDelegate, KNGuidance_VoiceGuideDelegate {
 
@@ -107,6 +108,7 @@ class Guide(private val online: () -> Boolean, private val changed: (Nav) -> Uni
     private var here: KNLocation? = null
     private var route: KNGuide_Route? = null
     private var safety: KNGuide_Safety? = null
+    private var since = 0L // 지금 안내를 시작한 때
     private var job = 0 // 새 요청이나 종료 뒤에 늦게 온 답을 버리려고 셈
 
     /** 인증하고 목적지 없는 안전운전 안내부터 시작. 시동 직후엔 인터넷이 늦게 잡히므로 될 때까지 다시 해 봄 */
@@ -148,24 +150,25 @@ class Guide(private val online: () -> Boolean, private val changed: (Nav) -> Uni
 
     private var lastError = ""
     private var ready = false
-    private companion object { const val RETRY = 15_000L }
+    private companion object { const val RETRY = 15_000L; const val REROUTE = 12_000L; const val OFFLINE = "C020" }
     val connected get() = ready
 
     private fun explain(e: KNError): String {
-        val raw = "카카오 오류 ${e.code} ${e.msg}"
+        val raw = "카카오 오류 ${e.code} ${e.msg.orEmpty()}".trim()
         if (raw != lastError) { lastError = raw; Log2.add(raw) } // 같은 오류가 기록을 다 채우지 않게 함
         return when (e.code) {
             // 뒤에 이유가 붙으면 카카오가 거절한 것이고, 없으면 통신 문제 (카카오모빌리티 답변, devtalk 151695)
             "C103" -> if (e.msg.orEmpty().trim().endsWith("Failed")) "카카오와 통신하지 못했습니다. 다시 연결해 봅니다 (오류 C103)"
-                else "카카오가 연결을 거절했습니다. 네이티브 앱 키, 패키지 이름, 키 해시를 확인해 주세요\n원문: C103 ${e.msg}"
+                else "카카오가 연결을 거절했습니다. 네이티브 앱 키, 패키지 이름, 키 해시를 확인해 주세요\n원문: C103 ${e.msg.orEmpty()}"
+            "C020" -> "인터넷이 끊겨 길을 찾지 못했습니다. 연결되면 다시 찾겠습니다"
             "C302" -> "위치 권한이 필요합니다 (오류 C302)"
-            else -> "카카오 길안내 오류 ${e.code}\n원문: ${e.msg}"
+            else -> "카카오 길안내 오류 ${e.code}\n원문: ${e.msg.orEmpty()}"
         }
     }
 
     fun go(from: Pair<Double, Double>, to: Place) {
         if (!ready) { message("카카오 길안내가 아직 준비되지 않았습니다"); return }
-        val my = ++job
+        val my = ++job; goal = to
         val a = KNSDK.convertWGS84ToKATEC(from.second, from.first)
         val b = KNSDK.convertWGS84ToKATEC(to.lon, to.lat)
         val s = KNPOI("출발", a.x.toInt(), a.y.toInt(), null)
@@ -173,28 +176,41 @@ class Guide(private val online: () -> Boolean, private val changed: (Nav) -> Uni
         KNSDK.makeTripWithStart(s, g, null, null) { e, t ->
             main.post {
                 if (my != job || !on) return@post
-                if (e != null || t == null) { message(e?.let { explain(it) } ?: "길을 만들지 못했습니다"); return@post }
+                if (e != null || t == null) { message(e?.let { explain(it) } ?: "길을 만들지 못했습니다"); if (e?.code == OFFLINE) later(my, from); return@post }
                 t.routeWithPriority(KNRoutePriority.KNRoutePriority_Recommand, 0) { e2, r ->
                     main.post {
                         if (my != job || !on) return@post
-                        if (e2 != null || r.isNullOrEmpty()) message(e2?.let { explain(it) } ?: "그곳까지 가는 길을 찾지 못했습니다") else drive(t)
+                        if (e2 != null || r.isNullOrEmpty()) { message(e2?.let { explain(it) } ?: "그곳까지 가는 길을 찾지 못했습니다"); if (e2?.code == OFFLINE) later(my, from) } else drive(t)
                     }
                 }
             }
         }
     }
 
+    /** 인터넷이 끊겨 길을 못 찾았을 때: 목적지가 그대로면 지금 자리에서 다시 찾음 */
+    private var lost = false
+    private var goal: Place? = null
+    private fun later(my: Int, from: Pair<Double, Double>?) {
+        lost = true
+        main.postDelayed({
+            val to = goal
+            if (!on || my != job || !lost || to == null) return@postDelayed
+            val at = where() ?: from
+            if (at == null || !online()) later(my, from) else { Log2.add("길을 다시 찾아 봄"); go(at, to) }
+        }, REROUTE)
+    }
+
     private fun drive(t: KNTrip?) {
         val g = KNSDK.sharedGuidance() ?: run { message("길안내를 열지 못했습니다"); return }
         g.guideStateDelegate = this; g.locationGuideDelegate = this; g.routeGuideDelegate = this
         g.safetyGuideDelegate = this; g.voiceGuideDelegate = this
-        trip = t; route = null; safety = null
+        trip = t; route = null; safety = null; since = System.currentTimeMillis(); lost = false
         if (t == null) g.startWithoutTrip() else g.startWithTrip(t, KNRoutePriority.KNRoutePriority_Recommand, 0)
         show()
     }
 
     /** 길안내만 끝내고 안전운전 안내로 돌아감 */
-    fun endTrip() { if (ready && trip != null) { job++; KNSDK.sharedGuidance()?.stop(); drive(null) } }
+    fun endTrip() { job++; lost = false; goal = null; if (ready && trip != null) { KNSDK.sharedGuidance()?.stop(); drive(null) } }
 
     /** 전부 끔 (시동 꺼짐) */
     fun close() {
@@ -236,16 +252,20 @@ class Guide(private val online: () -> Boolean, private val changed: (Nav) -> Uni
     override fun guidanceGuideStarted(g: KNGuidance) { Log2.add("안내 시작") }
     override fun guidanceCheckingRouteChange(g: KNGuidance) {}
     override fun guidanceRouteUnchanged(g: KNGuidance) {}
-    override fun guidanceRouteUnchangedWithError(g: KNGuidance, e: KNError) { Log2.add("길 다시 찾기 오류 ${e.code} ${e.msg}") }
+    override fun guidanceRouteUnchangedWithError(g: KNGuidance, e: KNError) { main.post {
+        Log2.add("길 다시 찾기 오류 ${e.code} ${e.msg.orEmpty()}".trim())
+        if (on && trip != null && e.code == OFFLINE && !lost) { message(explain(e)); later(job, null) }
+    } }
     override fun guidanceOutOfRoute(g: KNGuidance) { Log2.add("길을 벗어남 → 다시 찾음") }
-    override fun guidanceRouteChanged(g: KNGuidance, a: KNRoute, b: KNLocation, c: KNRoute, d: KNLocation, why: KNGuideRouteChangeReason) { Log2.add("길이 바뀜") }
+    override fun guidanceRouteChanged(g: KNGuidance, a: KNRoute, b: KNLocation, c: KNRoute, d: KNLocation, why: KNGuideRouteChangeReason) { Log2.add("길이 바뀜"); main.post { lost = false } }
     override fun guidanceGuideEnded(g: KNGuidance) {
-        main.post { if (on && trip != null) { Log2.add("안내 끝"); ended(); drive(null) } }
+        // 목적지를 바꾼 직후 늦게 온 옛 안내의 "끝"으로 새 안내를 끄지 않음
+        main.post { if (on && trip != null && System.currentTimeMillis() - since > 5000) { Log2.add("안내 끝"); ended(); drive(null) } }
     }
     override fun guidanceDidUpdateRoutes(g: KNGuidance, r: List<KNRoute>, m: KNMultiRouteInfo?) {}
     override fun guidanceDidUpdateIndoorRoute(g: KNGuidance, r: KNRoute?) {}
 
-    override fun shouldPlayVoiceGuide(g: KNGuidance, v: KNGuide_Voice, d: MutableList<ByteArray>) = true
-    override fun willPlayVoiceGuide(g: KNGuidance, v: KNGuide_Voice) {}
-    override fun didFinishPlayVoiceGuide(g: KNGuidance, v: KNGuide_Voice) {}
+    override fun shouldPlayVoiceGuide(g: KNGuidance, v: KNGuide_Voice, d: MutableList<ByteArray>) = !quiet()
+    override fun willPlayVoiceGuide(g: KNGuidance, v: KNGuide_Voice) = speaking(true)
+    override fun didFinishPlayVoiceGuide(g: KNGuidance, v: KNGuide_Voice) = speaking(false)
 }
