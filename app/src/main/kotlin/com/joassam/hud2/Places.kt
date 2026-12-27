@@ -71,7 +71,7 @@ class Places(private val key: String, private val get: (String) -> Pair<Int, Str
         }
 
         fun rank(q: String, l: List<Place>): List<Place> =
-            l.sortedWith(compareByDescending<Place> { Math.round(score(q, it) * 20) }.thenBy { if (it.meters < 0) Int.MAX_VALUE else it.meters }).take(4)
+            l.sortedWith(compareByDescending<Place> { Math.round(score(q, it) * 20) }.thenBy { if (it.meters < 0) Int.MAX_VALUE else it.meters }).take(9)
 
         /** 바로 떠나도 될 만큼 확실한가: 이름이 똑같은 곳이 하나뿐 */
         fun sure(q: String, l: List<Place>): Place? =

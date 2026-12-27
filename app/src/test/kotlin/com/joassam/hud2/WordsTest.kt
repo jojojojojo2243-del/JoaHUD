@@ -9,6 +9,7 @@ class WordsTest {
         for (s in listOf("사이 좋아 보여요", "이 조화 예쁘다", "이 좋아 예쁘다", "아이가 좋아하는 거 사줘", "아이 좋아 보여", "정말 좋아", "하이패스 차로로 가세요", "나는 이 노래가 정말 좋아", "좋아요 그렇게 해요"))
             assertNull(s, Words.afterCall(s))
         assertEquals("대전역 가자", Words.afterCall("하이 좋아 대전역 가자"))
+        assertEquals("아주대병원 가자", Words.afterCall("하이 조아 아주대병원 가자"))
         assertEquals("소리 크게", Words.afterCall("카이좋아 소리 크게"))
     }
 

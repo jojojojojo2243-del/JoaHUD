@@ -41,6 +41,11 @@ class Prefs(c: Context) {
         get() = p.getBoolean("ignition", old.getBoolean("auto_mode", false))
         set(v) = p.edit().putBoolean("ignition", v).apply()
 
+    /** 운전 화면 글씨 크기 단계 (HudView.SIZES). 말로 바꾼 값을 다음에도 씀 */
+    var size: Int
+        get() = p.getInt("size", 1)
+        set(v) = p.edit().putInt("size", v).apply()
+
     /** 운전이 끝난 뒤 스스로 설치하는 중 */
     var updating: Boolean
         get() = p.getBoolean("updating", false)

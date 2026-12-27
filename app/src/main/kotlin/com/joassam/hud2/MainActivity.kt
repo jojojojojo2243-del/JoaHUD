@@ -100,6 +100,9 @@ class MainActivity : Activity() {
         val q = field("글자로 목적지 찾아보기", "", false).apply { inputType = InputType.TYPE_CLASS_TEXT }
         button("이 목적지로 시험") { if (q.text.isBlank()) toast("목적지를 적어 주세요") else HudActivity.open(this, q.text.toString().trim()) }
 
+        head("말로 하는 명령")
+        text("먼저 \"하이 조아\"라고 부르고, \"네, 어디로 갈까요?\"가 나오면 말씀하세요.\n\n$COMMANDS", 16f, Color.WHITE)
+
         head("7. 업데이트")
         text("새 버전은 운전 중에 받아 두고, 운전이 끝나면 설치합니다. 처음 한 번 설치 허용이 필요합니다. 버전마다 약 63MB를 씁니다.", 15f)
         update = text("", 15f)
@@ -109,7 +112,7 @@ class MainActivity : Activity() {
             when {
                 a != null -> { Update.ask = null; open(a) }
                 !packageManager.canRequestPackageInstalls() -> toast("먼저 '이 앱의 설치 허용'을 켜 주세요")
-                DriveService.driving -> toast("운전 화면을 끈 뒤에 해 주세요")
+                DriveService.driving -> { Update.check(this); toast("지금은 운전 중으로 되어 있어 받기만 합니다. '모두 끄기'를 하거나 시동을 끄면 설치합니다") }
                 else -> Update.check(this) { if (it) Update.install(this, false) }
             }
             refresh()
@@ -162,7 +165,8 @@ class MainActivity : Activity() {
         favCount.text = if (n > 0) "✓ ${n}곳 저장되어 있습니다" else "아직 저장한 곳이 없습니다"
         perms.text = listOf(mark(has(Manifest.permission.ACCESS_FINE_LOCATION), "위치"), mark(has(Manifest.permission.RECORD_AUDIO), "마이크"),
             mark(Settings.canDrawOverlays(this), "다른 앱 위에 표시")).joinToString("\n")
-        update.text = mark(packageManager.canRequestPackageInstalls(), "설치 허용") + "\n지금 버전 ${BuildConfig.VERSION_CODE}. ${Update.status}"
+        update.text = mark(packageManager.canRequestPackageInstalls(), "설치 허용") + "\n지금 버전 ${BuildConfig.VERSION_CODE}. ${Update.status}" +
+            if (DriveService.driving) "\n운전 중에는 새 버전을 받기만 하고, 시동을 끄거나 '모두 끄기'를 하면 설치합니다" else ""
         model.text = if (EarModel.ready(this)) "✓ 받아 두었습니다" else EarModel.status.ifEmpty { if (EarModel.busy) "받는 중" else "✗ 아직 받지 않았습니다" }
     }
 
@@ -189,6 +193,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val PICK = 7
+        const val COMMANDS = "목적지: 대전역 가자, 집, 본가\n고르기: 1번, 2번, 3번 또는 이름\n다른 후보: 다음\n다시 듣기: 다시 읽어 줘\n다시 말하기: 다시\n그만두기: 취소\n길안내 끝: 안내 종료\n남은 거리와 시간: 얼마나 남았어\n소리: 소리 크게, 소리 작게, 소리 최대\n글씨: 글씨 크게, 글씨 작게, 글씨 최대, 글씨 보통\n밝기: 화면 밝게, 화면 어둡게, 밝기 최대\n거울 보기: 좌우 뒤집기\n끄기: 모두 꺼\n명령 듣기: 도움말"
         const val LICENSES = "sherpa-onnx (k2-fsa, Apache-2.0)\nONNX Runtime (Microsoft, MIT)\nSilero VAD (MIT)\nSenseVoiceSmall (Alibaba FunASR, FunASR Model License 1.1)\n카카오내비 길찾기 SDK (카카오모빌리티)"
     }
 }

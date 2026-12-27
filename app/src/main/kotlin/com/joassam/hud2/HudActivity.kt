@@ -19,16 +19,22 @@ class HudActivity : Activity() {
         current?.get()?.let { if (it !== this) it.finishAndRemoveTask() }
         current = WeakReference(this)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        window.attributes = window.attributes.apply { screenBrightness = 1f }
         view = HudView(this)
         setContentView(view)
         val p = Prefs(this)
-        view.scaleX = if (p.mirror) -1f else 1f
+        look()
         view.onPick = { DriveService.live?.choose(it) }
         view.onEnd = { DriveService.live?.endTrip() }
         view.onClose = { DriveService.send(this, DriveService.OFF) }
-        view.onFlip = { p.mirror = !p.mirror; view.scaleX = if (p.mirror) -1f else 1f }
+        view.onFlip = { p.mirror = !p.mirror; look() }
         query = intent.getStringExtra("place")
+    }
+
+    /** 좌우 뒤집기와 밝기. 밝기는 이 화면에서만 바뀌고 폰 설정은 건드리지 않음 */
+    private fun look() {
+        view.scaleX = if (Prefs(this).mirror) -1f else 1f
+        val b = DriveService.screen.bright
+        if (window.attributes.screenBrightness != b) window.attributes = window.attributes.apply { screenBrightness = b }
     }
 
     override fun onNewIntent(i: Intent) { super.onNewIntent(i); query = i.getStringExtra("place") }
@@ -39,7 +45,7 @@ class HudActivity : Activity() {
             it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             it.hide(WindowInsets.Type.systemBars())
         }
-        DriveService.onChange = { view.show(DriveService.screen) }
+        DriveService.onChange = { look(); view.show(DriveService.screen) }
         DriveService.send(this, DriveService.DRIVE) // 화면이 보인 뒤에 마이크를 켬
         view.show(DriveService.screen)
         query?.let { q -> query = null; view.postDelayed({ DriveService.live?.find(q) }, 4000) }

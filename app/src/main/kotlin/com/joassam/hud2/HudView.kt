@@ -40,7 +40,7 @@ class HudView(c: Context) : View(c) {
         if (t.isEmpty()) return
         p.style = Paint.Style.FILL; p.color = color; p.textAlign = align; p.textSize = size
         val w = p.measureText(t)
-        if (w > maxW) p.textSize = maxOf(size * maxW / w, size * 0.6f)
+        if (w > maxW) p.textSize = maxOf(size * maxW / w * 0.99f, size * 0.6f)
         var u = t
         if (p.measureText(u) > maxW) { while (u.length > 1 && p.measureText("$u…") > maxW) u = u.dropLast(1); u += "…" }
         c.drawText(u, x, y, p)
@@ -51,7 +51,8 @@ class HudView(c: Context) : View(c) {
         val w = width.toFloat(); val h = height.toFloat(); val m = h * 0.06f
         if (s.list.isNotEmpty()) list(c, w, h, m) else drive(c, w, h, m)
         val earOk = s.ear == "듣는 중"
-        text(c, if (s.listening && earOk) "● 말씀하세요" else s.ear, m, h - m * 0.7f, h * 0.05f, if (s.listening) YELLOW else if (earOk) DIM else ORANGE, w * 0.45f)
+        if (s.message.isEmpty() || s.list.isNotEmpty())
+            text(c, if (s.listening && earOk) "● 말씀하세요" else s.ear, m, h * 0.965f, h * 0.075f, if (s.listening) YELLOW else if (earOk) DIM else ORANGE, w * 0.6f)
         if (bar) {
             val b = listOf("좌우 뒤집기" to onFlip, "안내 끝내기" to { bar = false; onEnd() }, "모두 끄기" to onClose)
             val bw = w / 3
@@ -65,48 +66,65 @@ class HudView(c: Context) : View(c) {
     }
 
     private fun drive(c: Canvas, w: Float, h: Float, m: Float) {
-        val n = s.nav; val mid = w * 0.52f
-        // 왼쪽: 회전
+        val n = s.nav; val mid = w * 0.65f; val k = SIZES[s.size.coerceIn(0, SIZES.lastIndex)]
+        val note = s.message.lines().filter { it.isNotBlank() }.take(2)
+        // 왼쪽: 회전, 그 아래 도로 이름·다음 회전·남은 거리를 자리에 맞는 만큼 크게
         if (n.guiding && n.turn.isNotEmpty()) {
-            val r = h * 0.19f
-            if (n.angle != null) arrow(c, m + r, h * 0.27f, r, n.angle)
+            val r = h * 0.18f
+            if (n.angle != null) arrow(c, m + r, h * 0.23f, r, n.angle)
             val tx = if (n.angle != null) m + r * 2.25f else m
-            text(c, meters(n.turnMeters), tx, h * 0.27f, h * 0.17f, GREEN, mid - tx)
-            text(c, n.turn, tx, h * 0.39f, h * 0.085f, Color.WHITE, mid - tx)
-            text(c, n.road, m, h * 0.57f, h * 0.075f, Color.WHITE, mid - m)
-            if (n.nextTurn.isNotEmpty()) text(c, "다음 ${n.nextTurn}" + if (n.nextMeters >= 0) " ${meters(n.nextMeters)}" else "", m, h * 0.67f, h * 0.06f, DIM, mid - m)
-            if (n.leftMeters >= 0) text(c, "남은 거리 ${meters(n.leftMeters)}" + if (n.leftSeconds >= 0) "  ${time(n.leftSeconds)}" else "", m, h * 0.78f, h * 0.065f, Color.WHITE, mid - m)
-        } else text(c, if (n.guiding) "길안내를 준비하는 중" else "\"하이 조아\" 하고 불러 주세요", m, h * 0.3f, h * 0.075f, DIM, mid - m)
+            text(c, meters(n.turnMeters), tx, h * 0.21f, h * 0.2f, GREEN, mid - tx)
+            text(c, n.turn, tx, h * 0.375f, minOf(h * 0.13f * k, h * 0.155f), Color.WHITE, mid - tx)
+            val left = if (n.leftMeters >= 0) "남은 ${meters(n.leftMeters)}" + (if (n.leftSeconds >= 0) "  ${time(n.leftSeconds)}" else "") else ""
+            val next = if (n.nextTurn.isNotEmpty()) "다음 ${n.nextTurn}" + (if (n.nextMeters >= 0) " ${meters(n.nextMeters)}" else "") else ""
+            // 알림이 떠 있으면 아래쪽을 비움. 자리가 모자라면 다음 회전, 도로 이름 순서로 뺌
+            val size = h * 0.115f * k; val step = size * 1.2f; val room = h * (if (note.isEmpty()) 0.88f else 0.7f) - h * 0.41f
+            val fit = (room / step + 0.05f).toInt()
+            val rows = listOf(n.road, next, left).filter { it.isNotEmpty() }.toMutableList()
+            for (x in listOf(next, n.road)) if (rows.size > fit) rows.remove(x)
+            rows.take(maxOf(fit, 1)).forEachIndexed { i, t -> text(c, t, m, h * 0.41f + step * (i + 0.92f), size, Color.WHITE, mid - m) }
+        } else text(c, if (n.guiding) "길안내를 준비하는 중" else "\"하이 조아\" 하고 불러 주세요", m, h * 0.3f, h * 0.12f, Color.WHITE, mid - m)
         // 오른쪽: 속도와 단속
         val over = n.limit > 0 && s.speed > n.limit
-        val right = w - m
-        text(c, if (s.speed < 0) "--" else "${s.speed}", right, h * 0.42f, h * 0.42f, if (over) RED else Color.WHITE, right - mid - m, Paint.Align.RIGHT)
-        text(c, if (s.speed < 0) "위치 찾는 중" else "km/h", right, h * 0.51f, h * 0.055f, DIM, w * 0.3f, Paint.Align.RIGHT)
+        val right = w - m; val x0 = mid + m
+        text(c, if (s.speed < 0) "--" else "${s.speed}", right, h * 0.34f, h * 0.38f, if (over) RED else Color.WHITE, right - x0, Paint.Align.RIGHT)
+        text(c, if (s.speed < 0) "위치 찾는 중" else "km/h", right, h * 0.45f, h * 0.08f, DIM, right - x0, Paint.Align.RIGHT)
         if (n.camera.isNotEmpty()) {
-            val r = h * 0.115f; val cx = mid + m + r; val cy = h * 0.68f; val tx = if (n.limit > 0) cx + r * 1.3f else mid + m
+            val r = h * 0.12f; val cy = h * 0.6f; val tx = if (n.limit > 0) x0 + r * 2.2f else x0
             if (n.limit > 0) {
-                p.style = Paint.Style.STROKE; p.strokeWidth = r * 0.18f; p.color = RED; c.drawCircle(cx, cy, r * 0.9f, p)
-                text(c, "${n.limit}", cx, cy + r * 0.3f, r * 0.85f, Color.WHITE, r * 1.4f, Paint.Align.CENTER)
+                p.style = Paint.Style.STROKE; p.strokeWidth = r * 0.18f; p.color = RED; c.drawCircle(x0 + r, cy, r * 0.9f, p)
+                text(c, "${n.limit}", x0 + r, cy + r * 0.33f, r * 0.95f, Color.WHITE, r * 1.4f, Paint.Align.CENTER)
             }
-            text(c, n.camera, tx, h * 0.665f, h * 0.075f, YELLOW, right - tx)
-            text(c, if (n.sectionAverage >= 0) "구간 평균 ${n.sectionAverage}" else meters(n.cameraMeters), tx, h * 0.76f, h * 0.08f,
+            val avg = n.sectionAverage >= 0
+            text(c, if (avg) "평균 ${n.sectionAverage}" else meters(n.cameraMeters), tx, cy + h * 0.04f, h * 0.12f,
                 if (n.limit in 1 until n.sectionAverage) RED else Color.WHITE, right - tx)
+            if (note.isEmpty()) text(c, n.camera, right, h * 0.83f, h * 0.1f, YELLOW, right - x0, Paint.Align.RIGHT)
         }
-        s.message.lines().filter { it.isNotBlank() }.take(2).let { l ->
-            l.forEachIndexed { i, t -> text(c, t, w / 2, h * (if (l.size == 1) 0.88f else 0.85f) + i * h * 0.055f, h * (if (i == 0) 0.065f else 0.045f), YELLOW, w - 2 * m, Paint.Align.CENTER) }
-        }
+        note(c, note, w, h, m)
+    }
+
+    /** 알림은 아래쪽 전체를 씀. 한 줄에 안 들어가면 두 줄로 나눔 */
+    private fun note(c: Canvas, note: List<String>, w: Float, h: Float, m: Float) {
+        if (note.isEmpty()) return
+        val big = h * 0.105f; p.textSize = big
+        val l = if (note.size == 1 && p.measureText(note[0]) > w - 2 * m) {
+            val t = note[0]; val cut = t.indices.filter { t[it] == ' ' }.minByOrNull { Math.abs(it - t.length / 2) }
+            if (cut == null) note else listOf(t.take(cut), t.drop(cut + 1))
+        } else note
+        l.forEachIndexed { i, t -> text(c, t, w / 2, h * (if (l.size == 1) 0.88f else 0.825f + i * 0.125f), big, YELLOW, w - 2 * m, Paint.Align.CENTER) }
     }
 
     private fun list(c: Canvas, w: Float, h: Float, m: Float) {
-        text(c, "몇 번으로 갈까요?", m, h * 0.12f, h * 0.08f, YELLOW, w - 2 * m)
-        val row = h * 0.185f
+        text(c, if (s.list.size == 1) "여기가 맞나요?" else "몇 번으로 갈까요?", m, h * 0.115f, h * 0.1f, YELLOW, w - 2 * m)
+        val row = h * 0.25f
         s.list.forEachIndexed { i, q ->
-            val top = h * 0.16f + i * row
-            text(c, "${i + 1}", m, top + row * 0.68f, row * 0.7f, GREEN, m * 2)
-            val x = m + h * 0.13f; val d = meters(q.meters)
-            text(c, q.name, x, top + row * 0.45f, row * 0.42f, Color.WHITE, w - x - m - h * 0.3f)
-            text(c, q.address, x, top + row * 0.82f, row * 0.27f, DIM, w - x - m)
-            text(c, d, w - m, top + row * 0.45f, row * 0.36f, Color.WHITE, h * 0.28f, Paint.Align.RIGHT)
+            val top = h * 0.135f + i * row
+            text(c, "${i + 1}", m, top + row * 0.72f, row * 0.75f, GREEN, m * 3)
+            val x = m + h * 0.16f; val d = meters(q.meters); val name = row * 0.5f
+            p.textSize = name; val dw = if (d.isEmpty()) 0f else p.measureText(d) + m
+            text(c, q.name, x, top + row * 0.5f, name, Color.WHITE, w - x - m - dw)
+            text(c, q.address, x, top + row * 0.88f, row * 0.32f, DIM, w - x - m)
+            text(c, d, w - m, top + row * 0.5f, name, Color.WHITE, h * 0.5f, Paint.Align.RIGHT)
             hits.add(RectF(0f, top, w, top + row) to { onPick(i) })
         }
     }
@@ -128,8 +146,11 @@ class HudView(c: Context) : View(c) {
     }
 
     companion object {
-        val GREEN = Color.rgb(25, 224, 106); val YELLOW = Color.rgb(255, 214, 40); val RED = Color.rgb(255, 64, 64)
-        val ORANGE = Color.rgb(255, 150, 40); val DIM = Color.rgb(165, 165, 165)
+        // 유리에 비치면 어두워지므로 밝은 색만 씀 (회색과 짙은 빨강은 잘 안 보임)
+        val GREEN = Color.rgb(70, 255, 130); val YELLOW = Color.rgb(255, 230, 60); val RED = Color.rgb(255, 105, 90)
+        val ORANGE = Color.rgb(255, 180, 70); val DIM = Color.rgb(235, 235, 235)
+        /** 글씨 크기 단계: 작게, 보통, 크게, 가장 크게 */
+        val SIZES = floatArrayOf(0.8f, 1f, 1.2f, 1.45f)
         fun meters(m: Int) = when { m < 0 -> ""; m < 1000 -> "${if (m >= 100) m / 10 * 10 else m}m"; m < 10_000 -> "%.1fkm".format(m / 1000f); else -> "${m / 1000}km" }
         fun time(sec: Int): String { val x = (sec + 59) / 60; return if (x >= 60) "${x / 60}시간 ${x % 60}분" else "${x}분" }
     }
