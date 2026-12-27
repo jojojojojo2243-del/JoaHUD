@@ -3,22 +3,20 @@ plugins {
     id 'org.jetbrains.kotlin.android'
 }
 
-// GitHub Actions 실행 번호를 버전으로 사용 → 올릴 때마다 자동 증가
-def runNumber = (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger()
-
 android {
-    namespace 'com.joassam.hud'
+    namespace 'com.joassam.hud2'
     compileSdk 35
-
     defaultConfig {
-        applicationId "com.joassam.hud"
+        applicationId 'com.joassam.hud'   // 예전 조아 HUD(v102까지)를 그대로 이어받음. 버전은 GitHub Actions 실행 번호
         minSdk 29
         targetSdk 34
-        versionCode runNumber
-        versionName "1." + runNumber
+        versionCode((findProperty('ver') ?: '1') as int)
+        versionName "${findProperty('ver') ?: '1'}"
+        // updateApi: 가상 폰 시험 때만 이 컴퓨터의 시험 서버로 바꿈
+        buildConfigField 'String', 'UPDATE_API', "\"${findProperty('updateApi') ?: 'https://api.github.com/repos/jojojojojo2243-del/JoaHUD/releases?per_page=30'}\""
+        manifestPlaceholders = [cleartext: findProperty('updateApi') ? 'true' : 'false']
+        ndk { abiFilters((findProperty('abi') ?: 'arm64-v8a').toString()) }
     }
-
-    // 항상 같은 키로 서명해야 덮어쓰기 업데이트가 됨
     signingConfigs {
         joa {
             storeFile file("joahud.keystore")
@@ -27,26 +25,24 @@ android {
             keyPassword "joahud123"
         }
     }
-
     buildTypes {
-        debug {
-            signingConfig signingConfigs.joa
-        }
         release {
             minifyEnabled false
             signingConfig signingConfigs.joa
         }
     }
-
-    compileOptions {
-        sourceCompatibility JavaVersion.VERSION_17
-        targetCompatibility JavaVersion.VERSION_17
-    }
-    kotlinOptions {
-        jvmTarget = '17'
-    }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+    kotlinOptions { jvmTarget = '17' }
+    buildFeatures { buildConfig true }
+    packaging { jniLibs { excludes += ['**/libsherpa-onnx-c-api.so', '**/libsherpa-onnx-cxx-api.so'] } }
+    testOptions { unitTests { includeAndroidResources = true; all { systemProperty 'robolectric.graphicsMode', 'NATIVE'; if (System.getenv('ROBO_DIR')) { systemProperty 'robolectric.offline', 'true'; systemProperty 'robolectric.dependency.dir', System.getenv('ROBO_DIR') }; testLogging { showStandardStreams = true; exceptionFormat 'full' } } } }
 }
 
 dependencies {
-    implementation 'com.tmapmobility.tmap:tmap-edc-sdk:1.0.0.0051'
+    implementation files('libs/sherpa-onnx.aar')
+    implementation 'com.kakaomobility.knsdk:knsdk:1.12.8-hotfix06'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.16'
+    testImplementation 'androidx.test:core:1.6.1'
+    testImplementation 'org.json:json:20240303'
 }

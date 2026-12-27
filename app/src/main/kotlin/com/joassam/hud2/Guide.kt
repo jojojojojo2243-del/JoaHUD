@@ -1,0 +1,241 @@
+package com.joassam.hud2
+
+import android.os.Handler
+import android.os.Looper
+import com.kakaomobility.knsdk.KNLanguageType
+import com.kakaomobility.knsdk.KNRGCode
+import com.kakaomobility.knsdk.KNRouteAvoidOption
+import com.kakaomobility.knsdk.KNRoutePriority
+import com.kakaomobility.knsdk.KNSDK
+import com.kakaomobility.knsdk.common.objects.KNError
+import com.kakaomobility.knsdk.common.objects.KNPOI
+import com.kakaomobility.knsdk.guidance.knguidance.KNGuideRouteChangeReason
+import com.kakaomobility.knsdk.guidance.knguidance.KNGuidance
+import com.kakaomobility.knsdk.guidance.knguidance.KNGuidance_GuideStateDelegate
+import com.kakaomobility.knsdk.guidance.knguidance.KNGuidance_LocationGuideDelegate
+import com.kakaomobility.knsdk.guidance.knguidance.KNGuidance_RouteGuideDelegate
+import com.kakaomobility.knsdk.guidance.knguidance.KNGuidance_SafetyGuideDelegate
+import com.kakaomobility.knsdk.guidance.knguidance.KNGuidance_VoiceGuideDelegate
+import com.kakaomobility.knsdk.guidance.knguidance.common.KNLocation
+import com.kakaomobility.knsdk.guidance.knguidance.locationguide.KNGuide_Location
+import com.kakaomobility.knsdk.guidance.knguidance.routeguide.KNGuide_Route
+import com.kakaomobility.knsdk.guidance.knguidance.routeguide.objects.KNMultiRouteInfo
+import com.kakaomobility.knsdk.guidance.knguidance.safetyguide.KNGuide_Safety
+import com.kakaomobility.knsdk.guidance.knguidance.safetyguide.objects.KNSafety
+import com.kakaomobility.knsdk.guidance.knguidance.safetyguide.objects.KNSafety_Camera
+import com.kakaomobility.knsdk.guidance.knguidance.safetyguide.objects.KNSafety_Section
+import com.kakaomobility.knsdk.guidance.knguidance.voiceguide.KNGuide_Voice
+import com.kakaomobility.knsdk.trip.kntrip.KNTrip
+import com.kakaomobility.knsdk.trip.kntrip.knroute.KNRoute
+
+/** 화면에 그릴 길안내 내용 */
+data class Nav(
+    val guiding: Boolean = false,
+    val turn: String = "", val angle: Int? = null, val turnMeters: Int = -1, val road: String = "",
+    val nextTurn: String = "", val nextMeters: Int = -1,
+    val leftMeters: Int = -1, val leftSeconds: Int = -1,
+    val camera: String = "", val limit: Int = 0, val cameraMeters: Int = -1,
+    val sectionAverage: Int = -1
+)
+
+object Turns {
+    /** 회전 코드 이름 → (읽는 말, 화살표 각도: 0=앞, 90=오른쪽, 180=뒤). 각도가 null이면 화살표 없이 글자만 */
+    fun of(code: String): Pair<String, Int?> {
+        val n = code.removePrefix("KNRGCode_")
+        Regex("^(Direction|RotaryDirection|RoundaboutDirection)_(\\d+)$").find(n)?.let {
+            val h = it.groupValues[2].toInt()
+            return (if (it.groupValues[1] == "Direction") "${h}시 방향" else "회전교차로 ${h}시 방향") to (h % 12 * 30)
+        }
+        return when {
+            n == "Goal" -> "도착" to null
+            n == "Via" -> "경유지" to null
+            n == "Start" -> "출발" to 0
+            n == "UTurn" -> "유턴" to 180
+            n == "LeftTurn" -> "좌회전" to 270
+            n == "UnprotectedLeftTurn" -> "비보호 좌회전" to 270
+            n == "RightTurn" -> "우회전" to 90
+            n == "LeftDirection" || n == "LeftStraight" -> "왼쪽 방향" to 315
+            n == "RightDirection" || n == "RightStraight" -> "오른쪽 방향" to 45
+            n == "ChangeLeftHighway" -> "왼쪽 고속도로" to 315
+            n == "ChangeRightHighway" -> "오른쪽 고속도로" to 45
+            n.endsWith("Tollgate") -> "요금소" to 0
+            n.contains("Ferry") -> "배 타는 곳" to null
+            n.startsWith("Indoor") -> "실내 주차장" to null
+            else -> {
+                val side = if (n.startsWith("Left")) "왼쪽 " else if (n.startsWith("Right")) "오른쪽 " else ""
+                val a = if (n.startsWith("Left")) 315 else if (n.startsWith("Right")) 45 else 0
+                side + when {
+                    n.contains("OutHighway") -> "고속도로 출구"
+                    n.contains("InHighway") -> "고속도로 입구"
+                    n.contains("OutCityway") -> "도시고속도로 출구"
+                    n.contains("InCityway") -> "도시고속도로 입구"
+                    n.contains("OverPathSide") -> "고가도로 옆길"
+                    n.contains("OverPath") -> "고가도로"
+                    n.contains("UnderPathSide") -> "지하차도 옆길"
+                    n.contains("UnderPath") -> "지하차도"
+                    n.contains("TunnelSide") -> "터널 옆길"
+                    n.contains("Tunnel") -> "터널"
+                    else -> "직진"
+                } to a
+            }
+        }
+    }
+
+    fun camera(code: String): String {
+        val n = code.removePrefix("KNSafetyCode_")
+        return when {
+            n.startsWith("SpeedViolationSection") -> "구간단속"
+            n.startsWith("Movable") -> "이동식 단속"
+            n.startsWith("SignalAndSpeed") -> "신호·과속 단속"
+            n.startsWith("Signal") -> "신호 단속"
+            n.contains("Speed") -> "과속 단속"
+            n.startsWith("Buslane") -> "버스차로 단속"
+            n.contains("Lane") || n.startsWith("LandChange") || n.startsWith("CutIn") -> "차로 단속"
+            else -> ""
+        }
+    }
+}
+
+/** 카카오 길안내 SDK를 다루는 곳. 밖으로 나가는 것: 위치와 목적지 (카카오모빌리티로) */
+class Guide(private val online: () -> Boolean, private val changed: (Nav) -> Unit, private val message: (String) -> Unit, private val ended: () -> Unit) :
+    KNGuidance_GuideStateDelegate, KNGuidance_LocationGuideDelegate, KNGuidance_RouteGuideDelegate,
+    KNGuidance_SafetyGuideDelegate, KNGuidance_VoiceGuideDelegate {
+
+    private val main = Handler(Looper.getMainLooper())
+    private var on = false
+    private var trip: KNTrip? = null
+    private var here: KNLocation? = null
+    private var route: KNGuide_Route? = null
+    private var safety: KNGuide_Safety? = null
+    private var job = 0 // 새 요청이나 종료 뒤에 늦게 온 답을 버리려고 셈
+
+    /** 인증하고 목적지 없는 안전운전 안내부터 시작. 시동 직후엔 인터넷이 늦게 잡히므로 될 때까지 다시 해 봄 */
+    fun open(key: String, version: String) {
+        if (on) return
+        if (key.isEmpty()) { message("카카오 네이티브 앱 키를 설정에 넣어 주세요"); return }
+        on = true
+        connect(key, version, ++job, "")
+    }
+
+    private fun connect(key: String, version: String, my: Int, before: String) {
+        if (!on || my != job) return
+        var answered = false
+        fun fail(m: String) {
+            if (answered) return
+            answered = true
+            if (!on || my != job) return
+            val say = if (online()) m else "인터넷이 없습니다. 연결되면 길안내를 시작합니다"
+            if (say != before) message(say) // 같은 말은 되풀이하지 않음
+            main.postDelayed({ connect(key, version, my, say) }, RETRY)
+        }
+        main.postDelayed({ fail("카카오 길안내가 아직 연결되지 않습니다. 인터넷을 확인해 주세요") }, 20_000)
+        try {
+            KNSDK.initializeWithAppKey(key, version, null, null, KNLanguageType.KNLanguageType_KOREAN) { e ->
+                main.post {
+                    if (!on || my != job || ready) return@post
+                    if (e != null) fail(explain(e))
+                    else { answered = true; ready = true; Log2.add("카카오 길안내 연결됨"); drive(null) }
+                }
+            }
+        } catch (t: Throwable) { fail("길안내 시작 오류: ${t.javaClass.simpleName} ${t.message}") }
+    }
+
+    private var ready = false
+    private companion object { const val RETRY = 15_000L }
+    val connected get() = ready
+
+    private fun explain(e: KNError): String {
+        Log2.add("카카오 오류 ${e.code} ${e.msg}")
+        return when (e.code) {
+            "C103" -> "카카오가 연결을 거절했습니다. 네이티브 앱 키, 패키지 이름, 키 해시를 확인해 주세요 (오류 C103)"
+            "C302" -> "위치 권한이 필요합니다 (오류 C302)"
+            else -> "카카오 길안내 오류 ${e.code}\n원문: ${e.msg}"
+        }
+    }
+
+    fun go(from: Pair<Double, Double>, to: Place) {
+        if (!ready) { message("카카오 길안내가 아직 준비되지 않았습니다"); return }
+        val my = ++job
+        val a = KNSDK.convertWGS84ToKATEC(from.second, from.first)
+        val b = KNSDK.convertWGS84ToKATEC(to.lon, to.lat)
+        val s = KNPOI("출발", a.x.toInt(), a.y.toInt(), null)
+        val g = KNPOI(to.name, b.x.toInt(), b.y.toInt(), to.address)
+        KNSDK.makeTripWithStart(s, g, null, null) { e, t ->
+            main.post {
+                if (my != job || !on) return@post
+                if (e != null || t == null) { message(e?.let { explain(it) } ?: "길을 만들지 못했습니다"); return@post }
+                t.routeWithPriority(KNRoutePriority.KNRoutePriority_Recommand, 0) { e2, r ->
+                    main.post {
+                        if (my != job || !on) return@post
+                        if (e2 != null || r.isNullOrEmpty()) message(e2?.let { explain(it) } ?: "그곳까지 가는 길을 찾지 못했습니다") else drive(t)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun drive(t: KNTrip?) {
+        val g = KNSDK.sharedGuidance() ?: run { message("길안내를 열지 못했습니다"); return }
+        g.guideStateDelegate = this; g.locationGuideDelegate = this; g.routeGuideDelegate = this
+        g.safetyGuideDelegate = this; g.voiceGuideDelegate = this
+        trip = t; route = null; safety = null
+        if (t == null) g.startWithoutTrip() else g.startWithTrip(t, KNRoutePriority.KNRoutePriority_Recommand, 0)
+        show()
+    }
+
+    /** 길안내만 끝내고 안전운전 안내로 돌아감 */
+    fun endTrip() { if (ready && trip != null) { job++; KNSDK.sharedGuidance()?.stop(); drive(null) } }
+
+    /** 전부 끔 (시동 꺼짐) */
+    fun close() {
+        job++; on = false; trip = null; route = null; safety = null; here = null
+        if (ready) runCatching {
+            KNSDK.sharedGuidance()?.let {
+                it.stop()
+                it.guideStateDelegate = null; it.locationGuideDelegate = null; it.routeGuideDelegate = null
+                it.safetyGuideDelegate = null; it.voiceGuideDelegate = null
+            }
+        }
+        ready = false
+        changed(Nav())
+    }
+
+    private fun show() {
+        val h = here; val r = route; val t = trip
+        fun dist(l: KNLocation?) = if (h == null || l == null) -1 else h.distToLocation(l)
+        val cur = r?.curDirection; val next = r?.nextDirection
+        val c = cur?.let { Turns.of(it.rgCode.name) }
+        val cam = safety?.safetiesOnGuide.orEmpty().filterIsInstance<KNSafety_Camera>()
+            .filter { !it.passed && Turns.camera(it.code.name).isNotEmpty() }
+            .minByOrNull { if (it is KNSafety_Section) -1 else dist(it.location).let { d -> if (d < 0) Int.MAX_VALUE else d } }
+        changed(Nav(
+            guiding = t != null,
+            turn = c?.first ?: "", angle = c?.second, turnMeters = dist(cur?.location), road = cur?.nodeName ?: "",
+            nextTurn = next?.let { Turns.of(it.rgCode.name).first } ?: "",
+            nextMeters = if (cur?.location != null && next?.location != null) cur.location.distToLocation(next.location) else -1,
+            leftMeters = t?.remainDist() ?: -1, leftSeconds = t?.remainTime() ?: -1,
+            camera = cam?.let { Turns.camera(it.code.name) } ?: "", limit = cam?.speedLimit ?: 0, cameraMeters = dist(cam?.location),
+            sectionAverage = (cam as? KNSafety_Section)?.sectionAvrSpeed ?: -1))
+    }
+
+    override fun guidanceDidUpdateLocation(g: KNGuidance, l: KNGuide_Location) { here = l.location; show() }
+    override fun guidanceDidUpdateRouteGuide(g: KNGuidance, r: KNGuide_Route) { route = r; show() }
+    override fun guidanceDidUpdateSafetyGuide(g: KNGuidance, s: KNGuide_Safety?) { safety = s; show() }
+    override fun guidanceDidUpdateAroundSafeties(g: KNGuidance, s: List<KNSafety>?) {}
+
+    override fun guidanceGuideStarted(g: KNGuidance) { Log2.add("안내 시작") }
+    override fun guidanceCheckingRouteChange(g: KNGuidance) {}
+    override fun guidanceRouteUnchanged(g: KNGuidance) {}
+    override fun guidanceRouteUnchangedWithError(g: KNGuidance, e: KNError) { Log2.add("길 다시 찾기 오류 ${e.code} ${e.msg}") }
+    override fun guidanceOutOfRoute(g: KNGuidance) { Log2.add("길을 벗어남 → 다시 찾음") }
+    override fun guidanceRouteChanged(g: KNGuidance, a: KNRoute, b: KNLocation, c: KNRoute, d: KNLocation, why: KNGuideRouteChangeReason) { Log2.add("길이 바뀜") }
+    override fun guidanceGuideEnded(g: KNGuidance) {
+        main.post { if (on && trip != null) { Log2.add("안내 끝"); ended(); drive(null) } }
+    }
+    override fun guidanceDidUpdateRoutes(g: KNGuidance, r: List<KNRoute>, m: KNMultiRouteInfo?) {}
+    override fun guidanceDidUpdateIndoorRoute(g: KNGuidance, r: KNRoute?) {}
+
+    override fun shouldPlayVoiceGuide(g: KNGuidance, v: KNGuide_Voice, d: MutableList<ByteArray>) = true
+    override fun willPlayVoiceGuide(g: KNGuidance, v: KNGuide_Voice) {}
+    override fun didFinishPlayVoiceGuide(g: KNGuidance, v: KNGuide_Voice) {}
+}

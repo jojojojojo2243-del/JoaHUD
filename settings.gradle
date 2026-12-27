@@ -1,14 +1,12 @@
-pluginManagement {
-    repositories { google(); mavenCentral(); gradlePluginPortal() }
-}
+pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
 dependencyResolutionManagement {
-    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        google()
-        mavenCentral()
-        // TMAP EDC SDK (티맵 공식 연동)
-        maven { url 'https://devrepo.tmapadmin.com/repository/tmap-sdk-release/' }
+        exclusiveContent { // 카카오 것은 카카오 주소에서만 받음
+            forRepository { maven { url 'https://devrepo.kakaomobility.com/repository/kakao-mobility-android-knsdk-public/' } }
+            filter { includeGroupByRegex 'com\\.kakaomobility.*'; includeGroupByRegex 'com\\.kakao\\.sdk.*' }
+        }
+        google(); mavenCentral()
     }
 }
-rootProject.name = "JoaHUD"
+rootProject.name = 'joa-hud-trial'
 include ':app'

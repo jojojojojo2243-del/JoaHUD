@@ -1,0 +1,158 @@
+package com.joassam.hud2
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.net.Uri
+import android.os.Bundle
+import android.provider.Settings
+import android.text.InputType
+import android.util.Base64
+import android.view.View
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import java.security.MessageDigest
+
+/** 설정 화면: 위에서부터 차례로 하면 됨 */
+class MainActivity : Activity() {
+    private lateinit var prefs: Prefs
+    private lateinit var box: LinearLayout
+    private lateinit var keys: TextView
+    private lateinit var perms: TextView
+    private lateinit var model: TextView
+    private lateinit var update: TextView
+    private val tick = object : Runnable { override fun run() { refresh(); box.postDelayed(this, 1000) } }
+
+    override fun onCreate(b: Bundle?) {
+        super.onCreate(b)
+        prefs = Prefs(this)
+        box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 90, 40, 90) }
+        setContentView(ScrollView(this).apply { addView(box) })
+        text("조아 HUD", 28f, HudView.GREEN)
+        text("위에서부터 차례로 해 주세요. 티맵은 꺼 주세요. '조아 HUD 시험' 앱이 깔려 있으면 지워 주세요.", 16f)
+
+        head("1. 카카오에 이 앱 등록")
+        text("카카오 앱 관리 페이지 > 앱 > 플랫폼 키 > 네이티브 앱 키에 아래 두 값을 넣어 주세요.", 15f)
+        text("패키지 이름: $packageName\n키 해시: ${keyHash()}", 15f, Color.WHITE)
+        button("패키지 이름 복사") { copy(packageName) }
+        button("키 해시 복사") { copy(keyHash()) }
+
+        head("2. 카카오 키 넣기")
+        val native = field("네이티브 앱 키", prefs.nativeKey, true)
+        val rest = field("REST API 키", prefs.restKey, true)
+        button("키 저장") {
+            prefs.nativeKey = native.text.toString(); prefs.restKey = rest.text.toString()
+            toast("이 폰의 앱 안에만 저장했습니다"); refresh()
+        }
+        keys = text("", 15f)
+
+        head("3. 권한 허용")
+        perms = text("", 15f)
+        button("위치, 마이크, 알림 허용") {
+            requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.RECORD_AUDIO) +
+                if (android.os.Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.POST_NOTIFICATIONS) else arrayOf(), 1)
+        }
+        button("다른 앱 위에 표시 허용 (시동 걸 때 화면 띄우기)") {
+            open(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+        }
+
+        head("4. 음성 자료 받기")
+        text("약 239MB라서 와이파이에서 받아 주세요. 처음 한 번만 받습니다.", 15f)
+        model = text("", 15f)
+        button("음성 자료 받기") { EarModel.fetch(this); refresh() }
+
+        head("5. 자주 가는 곳 (선택)")
+        text("한 줄에 하나씩 \"집=주소\"처럼 적어 주세요. 이 폰에만 저장합니다.", 15f)
+        val fav = field("집=주소", prefs.favorites, false)
+        button("자주 가는 곳 저장") { prefs.favorites = fav.text.toString(); toast("저장했습니다") }
+
+        head("6. 시작")
+        check("유리에 비추도록 좌우 뒤집기", prefs.mirror) { prefs.mirror = it }
+        check("시동에 맞춰 켜고 끄기 (충전 시작과 끝)", prefs.ignition) {
+            prefs.ignition = it
+            if (it && !Settings.canDrawOverlays(this)) toast("3번에서 '다른 앱 위에 표시'도 허용해 주세요")
+            DriveService.send(this, null)
+        }
+        button("운전 화면 열기") { HudActivity.open(this) }
+        val q = field("글자로 목적지 찾아보기", "", false).apply { inputType = InputType.TYPE_CLASS_TEXT }
+        button("이 목적지로 시험") { if (q.text.isBlank()) toast("목적지를 적어 주세요") else HudActivity.open(this, q.text.toString().trim()) }
+
+        head("7. 업데이트")
+        text("새 버전은 운전 중에 받아 두고, 운전이 끝나면 설치합니다. 처음 한 번 설치 허용이 필요합니다. 버전마다 약 63MB를 씁니다.", 15f)
+        update = text("", 15f)
+        button("이 앱의 설치 허용") { open(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName"))) }
+        button("지금 업데이트") {
+            val a = Update.ask
+            when {
+                a != null -> { Update.ask = null; open(a) }
+                !packageManager.canRequestPackageInstalls() -> toast("먼저 '이 앱의 설치 허용'을 켜 주세요")
+                DriveService.driving -> toast("운전 화면을 끈 뒤에 해 주세요")
+                else -> Update.check(this) { if (it) Update.install(this, false) }
+            }
+            refresh()
+        }
+
+        head("기록과 정보")
+        button("기록 보기") {
+            AlertDialog.Builder(this).setTitle("기록").setMessage(Log2.text()).setPositiveButton("닫기", null)
+                .setNeutralButton("복사") { _, _ -> copy(Log2.text()) }.show()
+        }
+        button("사용한 오픈소스") {
+            AlertDialog.Builder(this).setTitle("사용한 오픈소스").setMessage(LICENSES).setPositiveButton("닫기", null).show()
+        }
+        text("밖으로 나가는 것: 위치와 목적지가 카카오로 갑니다. 말소리는 폰 안에서만 처리하고 저장하지 않습니다.", 14f)
+        text("버전 ${BuildConfig.VERSION_NAME}", 13f)
+        if (prefs.ignition) DriveService.send(this, null)
+        if (!DriveService.driving) Update.check(this)
+    }
+
+    override fun onResume() { super.onResume(); tick.run() }
+    override fun onPause() { box.removeCallbacks(tick); super.onPause() }
+
+    private fun has(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+    private fun mark(ok: Boolean, t: String) = (if (ok) "✓ " else "✗ ") + t
+
+    private fun refresh() {
+        keys.text = mark(prefs.nativeKey.isNotEmpty(), "네이티브 앱 키") + "\n" + mark(prefs.restKey.isNotEmpty(), "REST API 키")
+        perms.text = listOf(mark(has(Manifest.permission.ACCESS_FINE_LOCATION), "위치"), mark(has(Manifest.permission.RECORD_AUDIO), "마이크"),
+            mark(Settings.canDrawOverlays(this), "다른 앱 위에 표시")).joinToString("\n")
+        update.text = mark(packageManager.canRequestPackageInstalls(), "설치 허용") + "\n지금 버전 ${BuildConfig.VERSION_CODE}. ${Update.status}"
+        model.text = if (EarModel.ready(this)) "✓ 받아 두었습니다" else EarModel.status.ifEmpty { if (EarModel.busy) "받는 중" else "✗ 아직 받지 않았습니다" }
+    }
+
+    @SuppressLint("PackageManagerGetSignatures")
+    private fun keyHash(): String {
+        val s = packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES).signingInfo?.apkContentsSigners?.firstOrNull() ?: return "확인하지 못함"
+        return Base64.encodeToString(MessageDigest.getInstance("SHA-1").digest(s.toByteArray()), Base64.NO_WRAP)
+    }
+
+    private fun copy(s: String) { getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("조아 HUD", s)); toast("복사했습니다") }
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+    private fun open(i: Intent) { runCatching { startActivity(i) }.onFailure { toast("설정 화면을 열지 못했습니다") } }
+
+    private fun head(s: String) = text("\n$s", 20f, HudView.GREEN)
+    private fun text(s: String, size: Float, color: Int = Color.LTGRAY) = TextView(this).apply { text = s; textSize = size; setTextColor(color); setPadding(0, 8, 0, 8); box.addView(this) }
+    private fun button(s: String, f: (View) -> Unit) = Button(this).apply { text = s; textSize = 17f; isAllCaps = false; setOnClickListener(f); box.addView(this) }
+    private fun check(s: String, v: Boolean, f: (Boolean) -> Unit) = CheckBox(this).apply { text = s; textSize = 16f; isChecked = v; setPadding(8, 20, 0, 20); setOnCheckedChangeListener { _, x -> f(x) }; box.addView(this) }
+    private fun field(h: String, v: String, secret: Boolean) = EditText(this).apply {
+        hint = h; setText(v); textSize = 16f
+        inputType = if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO
+        box.addView(this)
+    }
+
+    companion object {
+        const val LICENSES = "sherpa-onnx (k2-fsa, Apache-2.0)\nONNX Runtime (Microsoft, MIT)\nSilero VAD (MIT)\nSenseVoiceSmall (Alibaba FunASR, FunASR Model License 1.1)\n카카오내비 길찾기 SDK (카카오모빌리티)"
+    }
+}

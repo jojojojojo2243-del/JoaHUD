@@ -1,0 +1,88 @@
+package com.joassam.hud2
+
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.TextView
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
+import java.io.File
+import java.time.Duration
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "ko-rKR-w800dp-h360dp-land-xhdpi")
+class ScreenTest {
+    private val out = File("build/shots").apply { mkdirs() }
+    private fun shot(v: View, n: String) {
+        val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888); v.draw(Canvas(b))
+        File(out, "$n.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+    private fun hud() = HudView(RuntimeEnvironment.getApplication()).apply { measure(View.MeasureSpec.makeMeasureSpec(1600, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY)); layout(0, 0, 1600, 720) }
+    private fun tap(v: View, x: Float, y: Float) = v.onTouchEvent(MotionEvent.obtain(0, 0, MotionEvent.ACTION_UP, x, y, 0))
+    private val list = listOf(Place("봉명동우체국", "대전 유성구 봉명동 2", 36.3, 127.3, 900), Place("대전유성우체국", "대전 유성구 봉명동 1", 36.3, 127.3, 3200), Place("아주 긴 이름을 가진 장소 유성온천 문화 체육 센터 별관 주차장", "대전 유성구 온천로 100", 36.3, 127.3, 15200))
+
+    @Test fun drawings() {
+        val v = hud()
+        v.show(Screen(ear = "듣는 중", speed = 0)); shot(v, "1_대기")
+        v.show(Screen(Nav(true, "좌회전", 270, 340, "유성대로", "오른쪽 방향", 520, 12_400, 1500, "신호·과속 단속", 60, 280), 72, "듣는 중")); shot(v, "2_안내")
+        v.show(Screen(Nav(true, "고속도로 출구", 45, 2300, "북대전IC", "", -1, 84_000, 5400, "구간단속", 100, 4000, 97), 98, "듣는 중")); shot(v, "3_구간단속")
+        v.show(Screen(Nav(true, "유턴", 180, 80, "", "", -1, 900, 120), 31, "다른 앱이 마이크를 쓰는 중")); shot(v, "4_유턴")
+        v.show(Screen(ear = "듣는 중", listening = true, list = list)); shot(v, "5_고르기")
+        v.show(Screen(ear = "마이크 권한 없음", message = "카카오맵 사용 설정이 꺼져 있거나 권한이 없습니다 (오류 403)\n원문: disabled OPEN_MAP_AND_LOCAL service.")); shot(v, "6_오류")
+        v.show(Screen(ear = "듣는 중", speed = 50)); tap(v, 800f, 300f); shot(v, "7_단추")
+    }
+
+    @Test fun touches() {
+        val v = hud(); val got = ArrayList<String>()
+        v.onPick = { got += "p$it" }; v.onFlip = { got += "flip" }; v.onEnd = { got += "end" }; v.onClose = { got += "close" }
+        v.show(Screen(list = list)); shot(v, "tmp"); tap(v, 800f, 720 * 0.4f)
+        v.show(Screen()); for (x in listOf(200f, 800f, 1400f)) { tap(v, 800f, 300f); shot(v, "tmp"); tap(v, x, 680f); if (x == 200f || x == 1400f) tap(v, 800f, 300f) }
+        assertEquals(listOf("p1", "flip", "end", "close"), got)
+    }
+
+    @Test @Config(sdk = [34], qualifiers = "ko-rKR-w360dp-h1700dp-port-xhdpi")
+    fun settings() {
+        val a = Robolectric.buildActivity(MainActivity::class.java).setup().get()
+        val root = a.findViewById<ViewGroup>(android.R.id.content)
+        fun all(v: View): List<View> = listOf(v) + if (v is ViewGroup) (0 until v.childCount).flatMap { all(v.getChildAt(it)) } else listOf()
+        shot(all(root).first { it is android.widget.ScrollView }, "8_설정")
+        val texts = all(root).filterIsInstance<TextView>().map { it.text.toString() }
+        assertTrue(texts.none { it.contains("null") || it.contains("undefined") })
+        val names = all(root).filterIsInstance<Button>().filter { !it.text.startsWith("음성 자료") }
+        for (b in names) { b.performClick(); ShadowLooper.idleMainLooper(); println("눌러 봄: ${b.text}") }
+    }
+
+    /** 시동 끄면 화면·서비스가 모두 사라지고, 다시 걸면 새로 뜨는지 */
+    @Test fun ignition() {
+        val app = RuntimeEnvironment.getApplication(); Prefs(app).ignition = true
+        org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true)
+        fun battery(p: Int) = app.sendStickyBroadcast(Intent(Intent.ACTION_BATTERY_CHANGED).putExtra("plugged", p))
+        battery(0)
+        val sc = Robolectric.buildService(DriveService::class.java).create(); val s = sc.get()
+        s.onStartCommand(Intent(), 0, 1)
+        repeat(3) { n ->
+            battery(1); app.sendBroadcast(Intent(Intent.ACTION_POWER_CONNECTED)); ShadowLooper.idleMainLooper()
+            val i = shadowOf(app).nextStartedActivity
+            assertEquals("${n}번째 시동", HudActivity::class.java.name, i?.component?.className)
+            val act = Robolectric.buildActivity(HudActivity::class.java, i).setup().get()
+            s.onStartCommand(Intent().setAction(DriveService.DRIVE), 0, 2); ShadowLooper.idleMainLooper()
+            // 시동 걸 때 전기가 1초 끊겨도 꺼지지 않음
+            battery(0); app.sendBroadcast(Intent(Intent.ACTION_POWER_DISCONNECTED)); shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofSeconds(1))
+            battery(1); app.sendBroadcast(Intent(Intent.ACTION_POWER_CONNECTED)); shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofSeconds(8))
+            assertFalse(act.isFinishing); while (shadowOf(app).nextStartedActivity != null) {}
+            battery(0); app.sendBroadcast(Intent(Intent.ACTION_POWER_DISCONNECTED)); shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofSeconds(6))
+            assertTrue("${n}번째: 화면이 닫혀야 함", act.isFinishing); assertEquals(Screen(), DriveService.screen); assertNull(DriveService.onChange)
+        }
+    }
+}

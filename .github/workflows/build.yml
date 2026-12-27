@@ -20,10 +20,15 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
+      - name: Get listening engine (sherpa-onnx)
+        run: |
+          mkdir -p app/libs
+          curl -fsSL --retry 3 -o app/libs/sherpa-onnx.aar https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-2.0.4.aar
+          echo "1a0408dd0b315e20c2f7a340476c56e5581e923f44e0dc38e9f7750640905efc  app/libs/sherpa-onnx.aar" | sha256sum -c -
       - name: Build APK
-        run: gradle assembleDebug --no-daemon
+        run: gradle :app:testReleaseUnitTest :app:assembleRelease --no-daemon -Pver=${{ github.run_number }}
       - name: Rename
-        run: cp app/build/outputs/apk/debug/app-debug.apk JoaHUD.apk
+        run: cp app/build/outputs/apk/release/app-release.apk JoaHUD.apk
       - uses: actions/upload-artifact@v4
         with:
           name: JoaHUD-apk
