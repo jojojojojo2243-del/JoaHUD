@@ -95,4 +95,42 @@ class SaveTest {
         assertTrue(v.filterIsInstance<android.widget.EditText>().any { it.text.contains("창고=") })
         v.filterIsInstance<android.widget.Button>().first { it.text == "자주 가는 곳 저장" }.performClick(); assertEquals(23, favs.size)
     }
+
+    /** 합성 목소리를 실제 음성 엔진에 넣어 적힌 글. saves2.tsv는 규칙을 만들 때 보지 않은 목소리와 빠르기 */
+    @Test fun heardBySpeechEngine() {
+        val want = mapOf("목적지" to Words.GOAL, "여기" to Words.HERE)
+        for (f in listOf("saves.tsv", "saves2.tsv")) {
+            val rows = javaClass.getResource("/$f")!!.readText().lines().filter { '\t' in it }.map { it.split('\t') }.filter { Regex("저장|등록").containsMatchIn(it[0]) }
+            val by = rows.groupBy { it[0] }.mapValues { (k, v) ->
+                val called = k.startsWith("하이 조아"); val p = k.removePrefix("하이 조아 ")
+                val place = p.removePrefix("지금 ").replace(Regex("(를)? (저장|등록).*"), "")
+                val ok = v.count { (_, h) -> val c = (if (called) Words.afterCall(h) else h)?.let { Words.command(it) }
+                    c is Cmd.Save && (if (p.startsWith("자주")) c.where == "" else want[place]?.let { c.where == it } ?: (Words.similar(c.where, place) >= 0.7)) }
+                ok to v.size }
+            println("측정 저장 $f: ${by.values.sumOf { it.first }}/${by.values.sumOf { it.second }} $by")
+            assertTrue(by.values.sumOf { it.first } > by.values.sumOf { it.second } * 0.55)
+        }
+    }
+
+    @Test fun savingWordsDoNotEatOthers() {
+        for (w in listOf("목적지 저장에", "목적지 저장이", "목적지 저장 해", "목적지 정해줘", "적지 저장", "목적지 저장장에", "지금 목적지 저장에")) assertEquals(w, Cmd.Save(Words.GOAL), Words.command(w, strict = true))
+        for (w in listOf("여기 저장에", "여기 저장 장 해죠", "여기 장 해줘")) assertEquals(w, Cmd.Save(Words.HERE), Words.command(w, strict = true))
+        assertEquals(Cmd.Save("세종 시청"), Words.command("세종 시청 저장에", strict = true))
+        for (w in listOf("대전역", "세종시청", "복지관", "여기 어디야", "목적지 근처 주유소", "저장고", "차량등록사업소", "서울 추어탕", "목포", "북문", "도청에")) assertFalse(w, Words.command(w) is Cmd.Save)
+        assertEquals("목적지 저장에", Words.afterCall("하이좋 목적지 저장에")); assertNull(Words.afterCall("하이조 뭐 하니"))
+    }
+
+    @Test fun commonNames() {
+        for (w in listOf("저갓집", "저 같집", "처 같집", "처갓집")) assertEquals(w, "처갓집", Words.commonName(w))
+        for (w in listOf("본가", "회사", "창고", "세종시청", "우체국", "우리 병원", "처제네")) assertEquals(w, Words.commonName(w))
+    }
+
+    @Test fun goalSavedWithMisheardWordsWhileGuiding() {
+        s.aim(Place("시험 극장", "시험시 극장길 5", 36.3, 127.3, 0))
+        s.heard("삼백 미터 앞 우회전 하이조아 목적지 저장에", Sound.GUIDE); assertTrue(msg, msg.contains("시험 극장, 뭐라고 부를까요"))
+        say("극장", "네"); assertEquals(Fav("극장", "시험시 극장길 5"), favs.last())
+        say("하이 조아", "목적지 저장에"); assertTrue(msg, msg.contains("시험 극장, 뭐라고")); say("취소")
+        say("하이 조아", "저장에"); assertTrue(msg, msg.contains("어디를 저장")); say("목적지"); assertTrue(msg, msg.contains("시험 극장, 뭐라고")); say("취소")
+        assertEquals(23, favs.size)
+    }
 }

@@ -352,13 +352,13 @@ class DriveService : Service() {
 
     private fun startSave(where: String, name: String) {
         when (where) {
-            "" -> { saving = Saving(); ask("어디를 저장할까요? 여기, 아니면 장소 이름이나 주소를 말씀해 주세요") }
+            "" -> { saving = Saving(); ask("어디를 저장할까요? 여기, 목적지, 아니면 장소 이름이나 주소를 말씀해 주세요") }
             Words.HERE -> {
                 val h = here
                 if (h == null || System.currentTimeMillis() - h.time > 60_000 || h.hasAccuracy() && h.accuracy > 60) { tell("지금 위치를 정확히 몰라서 저장할 수 없습니다. 하늘이 보이는 곳에서 다시 말씀해 주세요"); return }
                 named(Saving(Favs.at(h.latitude, h.longitude), "여기", name))
             }
-            Words.GOAL -> target?.let { named(Saving(it.address, it.name)) } ?: tell("지금은 목적지가 없습니다")
+            Words.GOAL -> target?.let { named(Saving(it.address, it.name)) } ?: tell("지금은 안내 중인 목적지가 없습니다. 먼저 목적지를 말씀하시거나, 여기 저장해라고 해 주세요")
             else -> { saving = Saving(); find(where, save = true) }
         }
     }
@@ -381,6 +381,7 @@ class DriveService : Service() {
             screen.list.isNotEmpty() -> if (Words.wrong(t) == "") startAgain() else pick(t)
             v.address.isEmpty() -> when {
                 Words.here(t) || c is Cmd.Save && c.where == Words.HERE -> { answered(); startSave(Words.HERE, "") }
+                Words.goal(t) || c is Cmd.Save && c.where == Words.GOAL -> { answered(); startSave(Words.GOAL, "") }
                 Words.no(t) || Words.flat(t).length < 2 -> again("못 알아들었어요.")
                 else -> { val p = (c as? Cmd.Save)?.where?.ifEmpty { null } ?: (c as? Cmd.Go)?.place ?: t; answered(); startSave(p, "") }
             }
@@ -395,7 +396,7 @@ class DriveService : Service() {
             }
             Words.no(t) -> named(v.copy(name = ""))
             else -> {
-                val n = if (Regex("^(그대로|그이름|그이름대로|그냥그대로)(으로|로)?(해|해줘|저장해)?$").matches(Words.flat(t)) && v.label != "여기") v.label else Words.callName(Words.wrong(t)?.ifEmpty { null } ?: t)
+                val n = if (Regex("^(그대로|그이름|그이름대로|그냥그대로)(으로|로)?(해|해줘|저장해)?$").matches(Words.flat(t)) && v.label != "여기") v.label else Words.commonName(Words.callName(Words.wrong(t)?.ifEmpty { null } ?: t))
                 val f = Words.flat(n)
                 if (f.isEmpty() || f in FILLER || f == "요" || FavImport.broken(n)) again("못 알아들었어요.") else named(v.copy(name = n))
             }

@@ -95,20 +95,43 @@ object Words {
     private val SAVE_HERE = Regex("^$SPOT(를|을|도)?$KEEP"); private val SAVE_NAMED = Regex("^$SPOT(를|을|은|는)?(이름)?(.+?)(이라고|라고|으로|로)$KEEP")
     private val SAVE_GOAL = Regex("^(지금)?(목적지|가는곳|도착지)(를|을)?$KEEP")
     private val SAVE_ASK = Regex("^((자주가는곳|자주가는데|즐겨찾기|장소|주소)(를|을|에|으로|로)?)?$KEEP")
-    private val SAVE_PLACE = Regex("(를|을)?(자주가는곳|자주가는데|즐겨찾기)?(에|으로|로)?(저장|등록|추가)(해|해줘|할게|할래|하자|해주세요|해놔|해둬|해줄래)(요)?$")
+    private val SAVE_PLACE = Regex("(를|을)?(자주가는곳|자주가는데|즐겨찾기)?(에|으로|로)?((저장|등록|추가)(해|해줘|할게|할래|하자|해주세요|해놔|해둬|해줄래)(요)?|저장)$")
+    /** 엔진이 끝의 "해"를 "에", "애"로, "해 줘"를 "해죠"로 자주 적음 (합성 목소리로 잼). 명령 끝에서만 바로잡음 */
+    private val TAIL = Regex("(저장|등록|추가)(장|상)?(해|에|애|헤|혜|이|하이)+(줘|죠|주|조)?(요)?$")
+    private val TAIL2 = Regex("(안내|종료|취소|출발|변경|반전)(에|애|헤|혜)(줘|죠|주|조)?(요)?$|(해)(죠|주|조)(요)?$")
+    private fun tail(t: String): String {
+        TAIL.find(t)?.let { return t.substring(0, it.range.first) + it.groupValues[1] + (if (it.groupValues[4].isEmpty()) "해" else "해줘") }
+        val m = TAIL2.find(t) ?: return t
+        return t.substring(0, m.range.first) + if (m.groupValues[5].isNotEmpty()) "해줘" else m.groupValues[1] + if (m.groupValues[3].isEmpty()) "해" else "해줘"
+    }
+    private val GOALS = setOf("목적", "적지", "묵지", "묵적지", "복지", "쪽지", "폭적", "목", "묵", "북", "꼭", "목적짓지", "목적짓", "목지", "녹지", "먹지", "먹", "목적지지")
+    /** "목적지"가 조금 다르게 적힌 것 */
+    fun goal(raw: String): Boolean { val t = flat(raw).removePrefix("지금").removeSuffix("를").removeSuffix("을"); return t in GOALS || t.length in 3..5 && similar(t, GOAL) >= 0.7 }
+    private val NEAR_SAVE = listOf("저장해", "저장해줘", "등록해", "등록해줘")
+    /** 앞말이 "여기"나 "목적지"로 분명하면 뒷말이 "정해줘", "저자제"처럼 적혀도 저장으로 봄. 이름을 되읽고 확인받으므로 잘못 저장되지는 않음 */
+    private fun nearSave(t: String): Cmd? {
+        val m = Regex("^(지금)?(목적지|여기|이곳)(를|을)?(.{2,6})$").find(t) ?: return null
+        if (NEAR_SAVE.none { similar(m.groupValues[4], it) >= 0.62 }) return null
+        return Cmd.Save(if (m.groupValues[2] == "목적지") GOAL else HERE)
+    }
     private fun save(raw: String, t: String): Cmd? = when {
         SAVE_HERE.matches(t) -> Cmd.Save(HERE)
         SAVE_GOAL.matches(t) -> Cmd.Save(GOAL)
         SAVE_ASK.matches(t) -> Cmd.Save("")
         SAVE_NAMED.matches(t) -> Cmd.Save(HERE, SAVE_NAMED.find(t)!!.groupValues[4])
-        else -> SAVE_PLACE.find(t)?.takeIf { it.range.first >= 2 }?.let { Cmd.Save(head(raw, it.range.first)) }
+        else -> SAVE_PLACE.find(t)?.takeIf { it.range.first >= 2 }?.let { val h = head(raw, it.range.first); Cmd.Save(if (goal(h)) GOAL else h) }
+            ?: nearSave(t)
     }
     fun here(raw: String) = Regex("^$SPOT(로|요|야|를|을)?$").matches(flat(raw))
+
+    /** 흔히 쓰는 이름이 조금 다르게 적힌 것("저갓집", "처 같집")을 바로잡음. 되읽고 확인받으므로 틀리면 고칠 수 있음 */
+    private val NAMES = listOf("처갓집", "우리 집", "사무실", "우리 가게", "작업장", "어머니 집", "부모님 집", "할머니 집")
+    fun commonName(n: String): String = NAMES.maxByOrNull { similar(it, n) }!!.takeIf { flat(n).length in 3..5 && similar(it, n) >= 0.75 } ?: n
 
     /** 부를 이름만 남김: "처갓집으로 해 줘" → "처갓집". "종로"의 "로"는 떼지 않음 */
     fun callName(raw: String): String {
         val t = flat(raw)
-        val m = Regex("((이라고|라고)(해|해줘|불러|불러줘|저장해|저장해줘|할게)?|(으로|로)?(해줘|저장해|저장해줘|등록해|등록해줘|할게|하자)|으로|이요|이야)(요)?$").find(t)
+        val m = Regex("((이라고|라고)(해|해줘|불러|불러줘|저장해|저장해줘|할게)?|(으로|로)?(해줘|저장해|저장해줘|등록해|등록해줘|할게|하자)|으로|이요|이야)(요)?$").find(tail(t))
         return (if (m != null && m.range.first >= 1) head(raw, m.range.first) else raw).replace("=", " ").replace("\n", " ").trim().trimEnd(',', '.', '?').take(30)
     }
 
@@ -127,6 +150,11 @@ object Words {
         if (ALONE.matches(t) || UNSURE.matches(t)) return ""
         // "아 좋아 …"는 흔한 말이라, 뒤가 명령이어도 바로 하지 않고 되물음
         WEAK.find(t)?.let { return if (command(t.substring(it.range.last + 1), strict = true) != null) "" else null }
+        // "하이좋 목적지 저장해"처럼 부름의 끝이 잘려도 뒤가 틀림없는 명령이면 받아들임
+        Regex("^(하이|하의|헤이|화이|카이)(좋와|조한|좋|조|즈)").find(t)?.takeIf { CALL.find(t) == null }?.let {
+            val r = t.substring(it.range.last + 1)
+            return if (r.length >= 3 && command(r, strict = true) != null) restSpaced(raw, r) else null
+        }
         val m = CALL.find(t) ?: return null
         val rest = t.substring(m.range.last + 1)
         if (rest.all { it == '아' }) return "" // "조아아"처럼 끌어 부름. "아주대병원"의 "아"는 떼지 않음
@@ -192,7 +220,7 @@ object Words {
 
     /** strict: 명령이 확실할 때만. 아니면 부른 뒤의 대답이므로 남은 말을 장소 이름으로 봄 */
     fun command(raw: String, strict: Boolean = false): Cmd? {
-        val t = flat(raw)
+        val t = tail(flat(raw))
         if (t.isEmpty()) return null
         if (STOP.matches(t)) return Cmd.StopGuide
         if (CANCEL.matches(t)) return Cmd.Cancel
@@ -213,7 +241,7 @@ object Words {
     }
 
     /** 말이 끝났다는 표시("가자", "안내해 줘")가 있는지. 없으면 뒷말을 잠깐 더 기다림 */
-    fun ended(raw: String): Boolean { val t = flat(raw); return VERB.matches(t) || GO.find(t)?.let { it.range.first >= 1 && it.value.length >= 2 } == true }
+    fun ended(raw: String): Boolean { val t = flat(raw); return VERB.matches(t) || GO.find(t)?.let { it.range.first >= 1 && it.value.length >= 2 } == true || TAIL.containsMatchIn(t) }
 
     fun yes(raw: String) = YES.matches(flat(raw))
 
