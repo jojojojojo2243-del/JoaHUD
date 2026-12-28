@@ -16,6 +16,8 @@ sealed interface Cmd {
     data object Darker : Cmd
     data object Brightest : Cmd
     data object Flip : Cmd
+    /** 글씨 색. HudView.COLORS의 자리, -1 = 다음 색 */
+    data class Color(val n: Int) : Cmd
     data object AllOff : Cmd
     data object Left : Cmd
     data object Help : Cmd
@@ -60,6 +62,7 @@ object Words {
         val soft = "(를|을|좀|더|조금|아주|많이)*"; val end = "(해|해줘|줘|봐|해봐|주세요|해주세요|줄래|요)?$"
         val top = "(최대|최고|제일|가장|끝까지)(로|크게|밝게|높게|큰걸로|밝은걸로)?(키워|올려|높여)?"
         val sound = "^(안내|음성|말)?(소리|볼륨|음량|음성|목소리)(크기)?$soft"; val size = "^(화면)?(글씨|글자)(크기)?$soft"
+        val ink = "^(화면)?((글씨|글자)(색|색깔|색상)?|(색|색깔|색상))$soft"; val to = "(으로|로)?(바꿔|변경|해)?$end"
         listOf(
             "$sound$top$end" to Cmd.Loudest, "$sound(크게|키워|올려|높여)$end" to Cmd.Louder, "$sound(작게|줄여|내려|낮춰)$end" to Cmd.Quieter,
             "$size$top$end" to Cmd.Biggest, "$size(크게|키워|올려|높여)$end" to Cmd.Bigger, "$size(작게|줄여|내려|낮춰)$end" to Cmd.Smaller,
@@ -67,6 +70,9 @@ object Words {
             "^(화면)?(밝기)$soft$top$end" to Cmd.Brightest, "^화면$soft(최대|제일|가장)(밝게|밝기로|밝기)$end" to Cmd.Brightest,
             "^(화면)?(밝기)$soft(밝게|크게|키워|올려|높여)$end" to Cmd.Brighter, "^(화면)?${soft}밝게$end" to Cmd.Brighter,
             "^(화면)?(밝기)$soft(어둡게|작게|줄여|내려|낮춰)$end" to Cmd.Darker, "^(화면)?${soft}어둡게$end" to Cmd.Darker,
+            "^(화면)?(글씨|글자)?(색|색깔|색상)$soft(바꿔|변경|다른색으로|다른색)$end" to Cmd.Color(-1),
+            "$ink(초록|초록색|녹색)$to" to Cmd.Color(0), "$ink(노랑|노란색|노랑색|노란)$to" to Cmd.Color(1),
+            "$ink(하늘|하늘색|파란색|파랑|파랑색)$to" to Cmd.Color(2), "$ink(하양|하얀색|하양색|흰색|하얀)$to" to Cmd.Color(3),
             "^(화면|글씨)?(좌우)?$soft(반전|뒤집어|뒤집기)$end" to Cmd.Flip,
             "^(모두|전부|다|화면|앱|조아)(을|를)?(꺼|끄기|종료|닫아)$end" to Cmd.AllOff,
             "^(얼마나|몇분|몇분이나|몇키로|몇킬로|언제)(더)?(남았어|남았지|남았니|걸려|가야돼|가야해|도착해)$end" to Cmd.Left,

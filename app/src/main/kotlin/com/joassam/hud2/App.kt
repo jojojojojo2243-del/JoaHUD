@@ -46,6 +46,8 @@ class Prefs(c: Context) {
         get() = p.getInt("size", 1)
         set(v) = p.edit().putInt("size", v).apply()
 
+    /** 운전 화면 글씨 색 (HudView.COLORS의 자리) */
+    var color: Int get() = p.getInt("color", 0); set(v) = p.edit().putInt("color", v).apply()
     /** 운전이 끝난 뒤 스스로 설치하는 중 */
     var updating: Boolean
         get() = p.getBoolean("updating", false)

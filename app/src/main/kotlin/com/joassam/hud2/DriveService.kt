@@ -38,7 +38,7 @@ data class Screen(
     val listening: Boolean = false, val list: List<Place> = emptyList(),
     val goal: Goal? = null,
     /** 글씨 크기 단계, 화면 밝기(1 = 최대). 밝기는 저장하지 않아 시동을 걸 때마다 최대로 시작함 */
-    val size: Int = 1, val bright: Float = 1f
+    val size: Int = 1, val bright: Float = 1f, val color: Int = 0
 )
 
 /**
@@ -130,7 +130,7 @@ class DriveService : Service() {
         driving = true
         Log2.add("운전 시작")
         main.removeCallbacks(install); main.postDelayed(lookUpdate, UPDATE_FIRST)
-        screen = Screen(size = prefs.size); changed()
+        screen = Screen(size = prefs.size, color = prefs.color); changed()
         if (!ok) { tell("서비스를 시작하지 못했습니다. 기록 보기를 확인해 주세요", false); return }
         startLocation()
         if (tts == null) tts = TextToSpeech(this) { if (it == TextToSpeech.SUCCESS) tts?.language = Locale.KOREA else Log2.add("말하기 기능을 못 씀 ($it)") }
@@ -408,13 +408,14 @@ class DriveService : Service() {
             Cmd.Brighter -> bright(1)
             Cmd.Darker -> bright(-1)
             Cmd.Brightest -> bright(100)
+            is Cmd.Color -> color(c.n)
             Cmd.Flip -> { prefs.mirror = !prefs.mirror; tell("좌우를 뒤집었습니다") }
             Cmd.AllOff -> { askOff = true; val m = "모두 끌까요? 끄면 다음 시동 때까지 말로 켤 수 없습니다. 네, 아니요로 말씀해 주세요"; tell(m); set { copy(listening = true) }; waitAnswer(m) }
             Cmd.Left -> screen.nav.let { n ->
                 tell(if (!n.guiding || n.leftMeters < 0) "지금은 길안내 중이 아닙니다" else "${HudView.meters(n.leftMeters)}, ${HudView.time(n.leftSeconds)} 남았습니다",
                     speech = if (!n.guiding || n.leftMeters < 0) null else "${HudView.meters(n.leftMeters).replace("km", "킬로미터").replace(Regex("m$"), "미터")}, ${HudView.time(n.leftSeconds)} 남았습니다")
             }
-            Cmd.Help -> tell("가고 싶은 곳, 아니 거기 말고, 안내 종료, 얼마나 남았어, 소리 크게, 글씨 크게, 화면 밝게, 좌우 뒤집기, 모두 꺼, 라고 말씀하시면 됩니다")
+            Cmd.Help -> tell("가고 싶은 곳, 아니 거기 말고, 안내 종료, 얼마나 남았어, 소리 크게, 글씨 크게, 글씨 녹색, 화면 밝게, 좌우 뒤집기, 모두 꺼, 라고 말씀하시면 됩니다")
             null -> {}
         }
     }
@@ -432,6 +433,12 @@ class DriveService : Service() {
         val n = to.coerceIn(0, HudView.SIZES.lastIndex); val was = screen.size
         prefs.size = n; set { copy(size = n) }
         tell(when { n == HudView.SIZES.lastIndex -> "글씨가 가장 큽니다"; n > was -> "글씨를 키웠습니다"; n < was -> "글씨를 줄였습니다"; n == 0 -> "글씨가 가장 작습니다"; else -> "보통 글씨입니다" })
+    }
+
+    fun color(to: Int) {
+        val n = if (to < 0) (screen.color + 1) % HudView.COLORS.size else to.coerceIn(0, HudView.COLORS.lastIndex)
+        prefs.color = n; set { copy(color = n) }
+        tell("글씨를 ${HudView.COLORS[n].name}으로 바꿨습니다")
     }
 
     private fun bright(d: Int) {

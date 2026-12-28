@@ -40,9 +40,10 @@ class VoiceTest {
             Cmd.Bigger to "글씨 크게|글자 키워 줘|글씨 좀 더 크게 해줘|화면 글씨 크게", Cmd.Smaller to "글씨 작게|글자 크기 줄여 줘", Cmd.Biggest to "글씨 최대로|글씨 제일 크게", Cmd.NormalSize to "글씨 보통으로|글씨 원래대로",
             Cmd.Brighter to "화면 밝게|더 밝게|밝기 올려 줘|화면 밝기 높여", Cmd.Darker to "화면 어둡게|밝기 낮춰 줘|어둡게 해줘", Cmd.Brightest to "밝기 최대|화면 최대 밝기로|화면 제일 밝게|화면 밝기 최대로",
             Cmd.Flip to "좌우 뒤집기|화면 뒤집어 줘|좌우 반전", Cmd.AllOff to "모두 꺼|다 꺼 줘|화면 꺼|앱 종료", Cmd.Left to "얼마나 남았어|몇 분 남았어|남은 거리|도착 시간 알려 줘",
+            Cmd.Color(0) to "글씨 초록색|글씨 색 초록으로 바꿔 줘|글자 색깔을 초록색으로", Cmd.Color(1) to "글씨 노란색으로 해줘|글씨 노랑", Cmd.Color(2) to "글씨 하늘색|글씨 색 파란색으로", Cmd.Color(3) to "글씨 하얀색으로|글씨 흰색", Cmd.Color(-1) to "글씨 색 바꿔 줘|색깔 바꿔",
             Cmd.Help to "도움말|명령어 알려 줘", Cmd.Reread to "다시 읽어 줘", Cmd.Again to "다시", Cmd.More to "다음|더 보여 줘|여기 없어", Cmd.Cancel to "취소|아니요", Cmd.StopGuide to "안내 종료|안내 꺼 줘")
         for ((c, l) in t) for (w in l.split("|")) { assertEquals(w, c, Words.command(w, strict = true)); assertEquals("하이 조아 $w", w, Words.afterCall("하이 조아 $w")) }
-        for (w in listOf("화면세탁소", "다음 카페", "소리공방", "밝은안과", "다이소", "글씨 학원", "모두의 주차장", "도착역", "전부 식당")) assertEquals(w, Cmd.Go(w), Words.command("$w 가자"))
+        for (w in listOf("화면세탁소", "다음 카페", "소리공방", "밝은안과", "다이소", "글씨 학원", "모두의 주차장", "도착역", "전부 식당", "초록마을", "노란우산", "하얀치과", "하늘공원")) assertEquals(w, Cmd.Go(w), Words.command("$w 가자"))
     }
 
     @Test fun looks() {
@@ -54,6 +55,9 @@ class VoiceTest {
         order("화면 어둡게"); s.onStartCommand(Intent().setAction(DriveService.OFF), 0, 2); s.onStartCommand(Intent().setAction(DriveService.DRIVE), 0, 3)
         assertEquals("다음 시동에는 다시 최대", 1f, now.bright)
         order("글씨 크게"); assertEquals(2, now.size); assertEquals("다음에도 남음", 2, Prefs(app).size)
+        assertEquals("처음엔 초록", 0, now.color); order("글씨 노란색"); assertEquals(1, now.color)
+        s.onStartCommand(Intent().setAction(DriveService.OFF), 0, 4); s.onStartCommand(Intent().setAction(DriveService.DRIVE), 0, 5)
+        assertEquals("다음 시동에도 고른 색", 1, now.color); repeat(3) { order("글씨 색 바꿔 줘") }; assertEquals("돌아가며 바뀜", 0, now.color)
         val was = Prefs(app).mirror
         val again = Robolectric.buildActivity(HudActivity::class.java).setup().get()
         order("좌우 뒤집기"); assertEquals(!was, Prefs(app).mirror); assertEquals(if (was) 1f else -1f, again.view.scaleX)

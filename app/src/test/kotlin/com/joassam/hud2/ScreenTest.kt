@@ -40,6 +40,10 @@ class ScreenTest {
         v.show(Screen(Nav(true, "유턴", 180, 80, "", "", -1, 900, 120), 31, "다른 앱이 마이크를 쓰는 중")); shot(v, "4_유턴")
         v.show(Screen(ear = "듣는 중", listening = true, list = list)); shot(v, "5_고르기")
         v.show(Screen(ear = "마이크 권한 없음", message = "카카오맵 사용 설정이 꺼져 있거나 권한이 없습니다 (오류 403)\n원문: disabled OPEN_MAP_AND_LOCAL service.")); shot(v, "6_오류")
+        for (z in HudView.COLORS.indices) {
+            v.show(Screen(Nav(true, "우회전", 90, 340, "유성대로", "오른쪽 방향", 520, 12_400, 1500, "신호·과속 단속", 60, 280), 52, "듣는 중", color = z)); shot(v, "11_color_$z")
+            v.show(Screen(ear = "듣는 중", listening = true, list = list, color = z)); shot(v, "12_list_$z")
+        }
         val long = Nav(true, "오른쪽 고속도로 출구", 45, 2300, "세종특별자치시 한누리대로", "왼쪽 방향", 1250, 133_000, 7900, "신호·과속 단속", 100, 4000)
         for (z in HudView.SIZES.indices) { v.show(Screen(long, 128, "듣는 중", size = z)); shot(v, "9_긴이름_$z") }
         v.show(Screen(long, 128, "듣는 중", "모두 끌까요? 끄면 다음 시동 때까지 말로 켤 수 없습니다. 네, 아니요로 말씀해 주세요", size = 3)); shot(v, "9_알림")
@@ -68,6 +72,9 @@ class ScreenTest {
         val texts = all(root).filterIsInstance<TextView>().map { it.text.toString() }
         assertTrue(texts.none { it.contains("null") || it.contains("undefined") })
         val names = all(root).filterIsInstance<Button>().filter { !it.text.startsWith("음성 자료") }
+        val ink = names.first { it.text.startsWith("운전 화면 글씨 색") }
+        val seen = HudView.COLORS.map { ink.text.toString().also { ink.performClick() } }
+        assertTrue(seen[0].contains("녹색")); assertEquals("네 가지가 돌아가며 나옴", 4, seen.toSet().size); assertEquals(seen[0], ink.text.toString())
         for (b in names) { b.performClick(); ShadowLooper.idleMainLooper(); println("눌러 봄: ${b.text}") }
     }
 

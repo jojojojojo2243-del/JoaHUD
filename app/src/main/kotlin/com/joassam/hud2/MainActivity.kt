@@ -96,6 +96,12 @@ class MainActivity : Activity() {
             if (it && !Settings.canDrawOverlays(this)) toast("3번에서 '다른 앱 위에 표시'도 허용해 주세요")
             DriveService.send(this, null)
         }
+        fun ink() = "운전 화면 글씨 색: ${HudView.COLORS[prefs.color.coerceIn(0, HudView.COLORS.lastIndex)].name} (누르면 바뀜)"
+        button(ink()) {
+            val n = (prefs.color + 1) % HudView.COLORS.size
+            if (DriveService.driving) DriveService.live?.color(n) else prefs.color = n
+            (it as Button).text = ink()
+        }
         button("운전 화면 열기") { HudActivity.open(this) }
         val q = field("글자로 목적지 찾아보기", "", false).apply { inputType = InputType.TYPE_CLASS_TEXT }
         button("이 목적지로 시험") { if (q.text.isBlank()) toast("목적지를 적어 주세요") else HudActivity.open(this, q.text.toString().trim()) }
@@ -193,7 +199,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val PICK = 7
-        const val COMMANDS = "목적지: 대전역 가자, 집, 본가\n고르기: 1번, 2번, 3번 또는 이름 (읽는 도중에는 첫 번째, 두 번째)\n다른 후보: 다음\n다시 듣기: 다시 읽어 줘\n다시 말하기: 다시\n잘못 갔을 때: 아니, 거기 말고\n그만두기: 취소\n길안내 끝: 안내 종료\n남은 거리와 시간: 얼마나 남았어\n소리: 소리 크게, 소리 작게, 소리 최대\n글씨: 글씨 크게, 글씨 작게, 글씨 최대, 글씨 보통\n밝기: 화면 밝게, 화면 어둡게, 밝기 최대\n거울 보기: 좌우 뒤집기\n끄기: 모두 꺼\n명령 듣기: 도움말"
+        const val COMMANDS = "목적지: 대전역 가자, 집, 본가\n고르기: 1번, 2번, 3번 또는 이름 (읽는 도중에는 첫 번째, 두 번째)\n다른 후보: 다음\n다시 듣기: 다시 읽어 줘\n다시 말하기: 다시\n잘못 갔을 때: 아니, 거기 말고\n그만두기: 취소\n길안내 끝: 안내 종료\n남은 거리와 시간: 얼마나 남았어\n소리: 소리 크게, 소리 작게, 소리 최대\n글씨: 글씨 크게, 글씨 작게, 글씨 최대, 글씨 보통\n글씨 색: 글씨 녹색, 글씨 노란색, 글씨 하늘색, 글씨 하얀색\n밝기: 화면 밝게, 화면 어둡게, 밝기 최대\n거울 보기: 좌우 뒤집기\n끄기: 모두 꺼\n명령 듣기: 도움말"
         const val LICENSES = "sherpa-onnx (k2-fsa, Apache-2.0)\nONNX Runtime (Microsoft, MIT)\nSilero VAD (MIT)\nSenseVoiceSmall (Alibaba FunASR, FunASR Model License 1.1)\n카카오내비 길찾기 SDK (카카오모빌리티)"
     }
 }
