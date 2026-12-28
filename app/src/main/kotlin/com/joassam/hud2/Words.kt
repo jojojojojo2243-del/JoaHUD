@@ -21,6 +21,8 @@ sealed interface Cmd {
     data object AllOff : Cmd
     data object Left : Cmd
     data object Help : Cmd
+    /** 자주 가는 곳 등록. where: ""(물어봄), HERE, GOAL, 또는 찾을 곳. name: 부를 이름("" = 물어봄) */
+    data class Save(val where: String, val name: String = "") : Cmd
     /** "가자"만 들림: 어디인지 다시 물어야 함 */
     data object Where : Cmd
     /** 목적지를 다시 말하기 */
@@ -86,6 +88,36 @@ object Words {
 
     /** 엔진이 가끔 일본 글자로 적는 것을 소리대로 한글로 바꿈 */
     fun plain(s: String) = buildString { for (c in s) append(KANA[c] ?: c) }
+
+    const val HERE = "여기"; const val GOAL = "목적지"
+    private const val KEEP = "(저장|등록|추가)(해|해줘|할게|할래|하자|해주세요|해놔|해둬|해줄래|하기)?(요)?$"
+    private const val SPOT = "(여기|이곳|현재위치|지금위치|지금있는곳|이자리|지금여기)"
+    private val SAVE_HERE = Regex("^$SPOT(를|을|도)?$KEEP"); private val SAVE_NAMED = Regex("^$SPOT(를|을|은|는)?(이름)?(.+?)(이라고|라고|으로|로)$KEEP")
+    private val SAVE_GOAL = Regex("^(지금)?(목적지|가는곳|도착지)(를|을)?$KEEP")
+    private val SAVE_ASK = Regex("^((자주가는곳|자주가는데|즐겨찾기|장소|주소)(를|을|에|으로|로)?)?$KEEP")
+    private val SAVE_PLACE = Regex("(를|을)?(자주가는곳|자주가는데|즐겨찾기)?(에|으로|로)?(저장|등록|추가)(해|해줘|할게|할래|하자|해주세요|해놔|해둬|해줄래)(요)?$")
+    private fun save(raw: String, t: String): Cmd? = when {
+        SAVE_HERE.matches(t) -> Cmd.Save(HERE)
+        SAVE_GOAL.matches(t) -> Cmd.Save(GOAL)
+        SAVE_ASK.matches(t) -> Cmd.Save("")
+        SAVE_NAMED.matches(t) -> Cmd.Save(HERE, SAVE_NAMED.find(t)!!.groupValues[4])
+        else -> SAVE_PLACE.find(t)?.takeIf { it.range.first >= 2 }?.let { Cmd.Save(head(raw, it.range.first)) }
+    }
+    fun here(raw: String) = Regex("^$SPOT(로|요|야|를|을)?$").matches(flat(raw))
+
+    /** 부를 이름만 남김: "처갓집으로 해 줘" → "처갓집". "종로"의 "로"는 떼지 않음 */
+    fun callName(raw: String): String {
+        val t = flat(raw)
+        val m = Regex("((이라고|라고)(해|해줘|불러|불러줘|저장해|저장해줘|할게)?|(으로|로)?(해줘|저장해|저장해줘|등록해|등록해줘|할게|하자)|으로|이요|이야)(요)?$").find(t)
+        return (if (m != null && m.range.first >= 1) head(raw, m.range.first) else raw).replace("=", " ").replace("\n", " ").trim().trimEnd(',', '.', '?').take(30)
+    }
+
+    /** 띄어쓰기를 살려 앞의 n글자 */
+    private fun head(raw: String, n: Int): String {
+        var seen = 0; var i = 0
+        while (i < raw.length && seen < n) { if (flat(raw[i].toString()).isNotEmpty()) seen++; i++ }
+        return raw.substring(0, i).trim().trimEnd(',', '.')
+    }
 
     fun flat(s: String) = plain(s).replace(Regex("[^가-힣0-9A-Za-z]"), "")
 
@@ -165,14 +197,11 @@ object Words {
         if (STOP.matches(t)) return Cmd.StopGuide
         if (CANCEL.matches(t)) return Cmd.Cancel
         CONTROL.firstOrNull { it.first.matches(t) }?.let { return it.second }
+        save(raw, t)?.let { return it }
         if (VERB.matches(t)) return if (strict) null else Cmd.Where
         val m = GO.find(t)
         if (m != null && m.range.first >= 1) {
-            val n = m.range.first
-            var seen = 0
-            var i = 0
-            while (i < raw.length && seen < n) { if (flat(raw[i].toString()).isNotEmpty()) seen++; i++ }
-            return Cmd.Go(raw.substring(0, i).trim().trimEnd(',', '.'))
+            return Cmd.Go(head(raw, m.range.first))
         }
         return if (!strict && t.length >= 2) Cmd.Go(raw.trim().trimEnd(',', '.')) else null
     }

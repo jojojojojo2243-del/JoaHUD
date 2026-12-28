@@ -38,7 +38,9 @@ data class Screen(
     val listening: Boolean = false, val list: List<Place> = emptyList(),
     val goal: Goal? = null,
     /** 글씨 크기 단계, 화면 밝기(1 = 최대). 밝기는 저장하지 않아 시동을 걸 때마다 최대로 시작함 */
-    val size: Int = 1, val bright: Float = 1f, val color: Int = 0
+    val size: Int = 1, val bright: Float = 1f, val color: Int = 0,
+    /** 목록이 떴을 때 위에 적는 물음 */
+    val ask: String = "몇 번으로 갈까요?"
 )
 
 /**
@@ -73,6 +75,9 @@ class DriveService : Service() {
     /** 위치나 길안내 연결을 기다리는 목적지. 준비되면 스스로 떠남 */
     private var later: Place? = null
     private var askOff = false
+    /** 자주 가는 곳을 말로 등록하는 중. address가 비면 아직 어디인지 모름, name이 비면 이름을 물을 차례 */
+    private data class Saving(val address: String = "", val label: String = "", val name: String = "")
+    private var saving: Saving? = null
     /** 안내 중인 목적지 */
     private var target: Place? = null
 
@@ -167,7 +172,7 @@ class DriveService : Service() {
         main.removeCallbacks(offLater); main.removeCallbacks(clearMessage); main.removeCallbacks(silent); main.removeCallbacks(release)
         main.removeCallbacks(lookUpdate); main.removeCallbacks(startEar)
         if (driving) { Log2.add("운전 끝: $why"); main.postDelayed(install, INSTALL_WAIT) }
-        driving = false; search++; waiting = false; maybe = false; tries = 0; held = ""; prompt = ""; halfAt = 0; fixUntil = 0; later = null; target = null; askOff = false; found = emptyList()
+        driving = false; search++; waiting = false; maybe = false; tries = 0; held = ""; prompt = ""; halfAt = 0; fixUntil = 0; later = null; target = null; askOff = false; saving = null; found = emptyList()
         ear?.stop(); ear = null
         guide.close()
         runCatching { getSystemService(LocationManager::class.java).removeUpdates(where) }
@@ -250,8 +255,8 @@ class DriveService : Service() {
         Log2.add("들음: $raw" + (if (note.isEmpty()) "" else " (${note.joinToString()})") + if (call != null) " → 부름" else if (waiting && t.isNotEmpty()) " → 대답" else "")
         if (Words.flat(t).isEmpty()) return
         if (during == Sound.APP && call == null && !clear(t)) return // 앱 목소리가 잘못 적힌 것일 수 있음
-        val yes = waiting && (askOff && Words.yes(t) && !Words.flat(t).contains("좋아") || screen.list.size == 1 && Words.yes(t))
-        val fix = if (waiting && !askOff || now < fixUntil) Words.wrong(if (call.isNullOrEmpty()) t else call) else null
+        val yes = waiting && saving?.address.isNullOrEmpty() && (askOff && Words.yes(t) && !Words.flat(t).contains("좋아") || screen.list.size == 1 && Words.yes(t))
+        val fix = if (saving != null && waiting) null else if (waiting && !askOff || now < fixUntil) Words.wrong(if (call.isNullOrEmpty()) t else call) else null
         when {
             yes && askOff -> stopDrive("말로 끔")
             yes -> choose(0)
@@ -259,6 +264,7 @@ class DriveService : Service() {
             call == "" -> called(Words.unsure(t))
             call != null -> { hush(); act(order(call)) }
             !waiting -> {}
+            saving != null -> saveTalk(t)
             askOff -> act(Words.command(t, strict = true) ?: Cmd.Cancel)
             screen.list.isNotEmpty() -> pick(t)
             else -> answer(t)
@@ -269,7 +275,7 @@ class DriveService : Service() {
     private fun called(unsure: Boolean) {
         hush(); maybe = unsure; tries = 0; search++
         set { copy(list = emptyList(), listening = true) }
-        askOff = false; found = emptyList()
+        askOff = false; saving = null; found = emptyList()
         tell("네, 어디로 갈까요?", voice = ear?.talking != true, speech = "네?")
         waitAnswer("")
     }
@@ -309,7 +315,15 @@ class DriveService : Service() {
     /** 못 알아들었거나 말이 없을 때: 그렇다고 말하고 계속 들음. 두 번 넘게 안 되면 그만둠 */
     private fun again(why: String) {
         if (++tries > TRIES) { answered(); tell("필요하면 다시 불러 주세요"); return }
-        val q = if (screen.list.isEmpty()) "어디로 갈까요?" else "몇 번으로 갈까요?"
+        val v = saving
+        val q = when {
+            v != null && screen.list.isNotEmpty() -> "몇 번을 저장할까요?"
+            v != null && v.address.isEmpty() -> "어디를 저장할까요?"
+            v != null && v.name.isEmpty() -> "뭐라고 부를까요?"
+            v != null -> "'${v.name}', 이 이름으로 저장할까요?"
+            screen.list.isEmpty() -> "어디로 갈까요?"
+            else -> "몇 번으로 갈까요?"
+        }
         set { copy(listening = true) }
         tell("$why $q"); waitAnswer("$why $q")
     }
@@ -334,6 +348,62 @@ class DriveService : Service() {
         ear?.keepListening(); tts?.stop()
     }
 
+    // ───── 자주 가는 곳을 말로 등록 ─────
+
+    private fun startSave(where: String, name: String) {
+        when (where) {
+            "" -> { saving = Saving(); ask("어디를 저장할까요? 여기, 아니면 장소 이름이나 주소를 말씀해 주세요") }
+            Words.HERE -> {
+                val h = here
+                if (h == null || System.currentTimeMillis() - h.time > 60_000 || h.hasAccuracy() && h.accuracy > 60) { tell("지금 위치를 정확히 몰라서 저장할 수 없습니다. 하늘이 보이는 곳에서 다시 말씀해 주세요"); return }
+                named(Saving(Favs.at(h.latitude, h.longitude), "여기", name))
+            }
+            Words.GOAL -> target?.let { named(Saving(it.address, it.name)) } ?: tell("지금은 목적지가 없습니다")
+            else -> { saving = Saving(); find(where, save = true) }
+        }
+    }
+
+    /** 자리는 정해졌으니 이름을 묻고, 이름까지 있으면 되읽어 확인받음 */
+    private fun named(v: Saving) {
+        saving = v; tries = 0
+        if (v.name.isEmpty()) { ask("${v.label}, 뭐라고 부를까요?"); return }
+        // 띄어쓰기만 다른 이름은 같은 곳으로 봄
+        val old = Favs.parse(prefs.favorites).firstOrNull { Words.flat(it.name) == Words.flat(v.name) }
+        if (old != null) saving = v.copy(name = old.name)
+        ask(if (old != null) "'${v.name}'은 이미 있습니다. ${v.label}로 바꿀까요? 네, 아니요로 말씀해 주세요" else "${v.label}, '${v.name}'으로 저장할까요? 맞으면 네, 아니면 이름을 다시 말씀해 주세요")
+    }
+
+    private fun saveTalk(t: String) {
+        val v = saving ?: return
+        val c = Words.command(t, strict = true)
+        if (c == Cmd.Cancel && !Words.no(t)) { answered(); tell("저장하지 않았습니다"); return }
+        when {
+            screen.list.isNotEmpty() -> if (Words.wrong(t) == "") startAgain() else pick(t)
+            v.address.isEmpty() -> when {
+                Words.here(t) || c is Cmd.Save && c.where == Words.HERE -> { answered(); startSave(Words.HERE, "") }
+                Words.no(t) || Words.flat(t).length < 2 -> again("못 알아들었어요.")
+                else -> { val p = (c as? Cmd.Save)?.where?.ifEmpty { null } ?: (c as? Cmd.Go)?.place ?: t; answered(); startSave(p, "") }
+            }
+            v.name.isNotEmpty() && Words.yes(t) -> {
+                answered()
+                val before = Favs.parse(prefs.favorites).size
+                prefs.favorites = Favs.merge(prefs.favorites, listOf(Fav(v.name, v.address)))
+                val now = Favs.parse(prefs.favorites)
+                if (now.none { it.name == v.name }) { tell("저장하지 못했습니다. 다른 이름으로 다시 해 주세요"); return }
+                Log2.add("자주 가는 곳 등록: 전체 ${before}곳 → ${now.size}곳")
+                tell("'${v.name}' 저장했습니다. 다음부터 ${v.name} 가자라고 하시면 됩니다")
+            }
+            Words.no(t) -> named(v.copy(name = ""))
+            else -> {
+                val n = if (Regex("^(그대로|그이름|그이름대로|그냥그대로)(으로|로)?(해|해줘|저장해)?$").matches(Words.flat(t)) && v.label != "여기") v.label else Words.callName(Words.wrong(t)?.ifEmpty { null } ?: t)
+                val f = Words.flat(n)
+                if (f.isEmpty() || f in FILLER || f == "요" || FavImport.broken(n)) again("못 알아들었어요.") else named(v.copy(name = n))
+            }
+        }
+    }
+    internal fun saveFrom(l: List<Place>) { saving = Saving(); offer(l, 0) }
+    private fun startAgain() { answered(); startSave("", "") }
+
     private fun hush() { main.removeCallbacks(release); held = "" }
 
     /** 목록에서 고르기: 번호, "네"(한 곳일 때), 이름, 그 밖의 명령 */
@@ -355,11 +425,12 @@ class DriveService : Service() {
     internal fun offer(l: List<Place>, from: Int) {
         found = l; page = from
         val now = l.drop(from).take(PAGE)
-        set { copy(list = now, listening = true) }
+        val q = if (saving != null) "몇 번을 저장할까요?" else "몇 번으로 갈까요?"
+        set { copy(list = now, listening = true, ask = q) }
         val names = now.withIndex().joinToString(" ") { (i, p) -> "${i + 1}번, ${p.name}." }
         val m = if (now.size == 1) "${now[0].name}, 맞으면 네, 아니면 아니라고 말씀해 주세요"
-            else names + " 몇 번으로 갈까요?" + if (l.size > from + PAGE) " 없으면 다음이라고 말씀해 주세요" else ""
-        tell("몇 번으로 갈까요?", speech = m)
+            else names + " $q" + if (l.size > from + PAGE) " 없으면 다음이라고 말씀해 주세요" else ""
+        tell(q, speech = m)
         waitAnswer(m)
     }
 
@@ -385,16 +456,18 @@ class DriveService : Service() {
         again("못 들었어요.")
     }
     private fun waitAnswer(speech: String) { waiting = true; main.removeCallbacks(silent); main.postDelayed(silent, SILENCE + speech.length * 170L) }
-    private fun answered() { main.removeCallbacks(silent); hush(); waiting = false; maybe = false; askOff = false; set { copy(listening = false, list = emptyList()) } }
+    private fun answered() { main.removeCallbacks(silent); hush(); waiting = false; maybe = false; askOff = false; saving = null; set { copy(listening = false, list = emptyList()) } }
 
     private fun act(c: Cmd?) {
         val listed = screen.list.isNotEmpty()
         if (listed && c == Cmd.Reread) { offer(found, page); return }
+        if (listed && c == Cmd.More && saving != null && found.size <= page + PAGE) { startAgain(); return }
         if (listed && c == Cmd.More) { if (found.size > page + PAGE) offer(found, page + PAGE) else ask("더 찾은 곳이 없습니다. 어디로 갈까요?"); return }
         answered(); tries = 0
         when (c) {
             Cmd.Where -> ask("어디로 갈까요?")
             is Cmd.Go -> find(c.place)
+            is Cmd.Save -> startSave(c.where, c.name)
             Cmd.StopGuide -> endTrip()
             Cmd.Cancel -> { search++; later = null; tell("취소했습니다") }
             Cmd.Again, Cmd.More, Cmd.Reread -> { search++; ask("네, 어디로 갈까요?") }
@@ -415,7 +488,7 @@ class DriveService : Service() {
                 tell(if (!n.guiding || n.leftMeters < 0) "지금은 길안내 중이 아닙니다" else "${HudView.meters(n.leftMeters)}, ${HudView.time(n.leftSeconds)} 남았습니다",
                     speech = if (!n.guiding || n.leftMeters < 0) null else "${HudView.meters(n.leftMeters).replace("km", "킬로미터").replace(Regex("m$"), "미터")}, ${HudView.time(n.leftSeconds)} 남았습니다")
             }
-            Cmd.Help -> tell("가고 싶은 곳, 아니 거기 말고, 안내 종료, 얼마나 남았어, 소리 크게, 글씨 크게, 글씨 녹색, 화면 밝게, 좌우 뒤집기, 모두 꺼, 라고 말씀하시면 됩니다")
+            Cmd.Help -> tell("가고 싶은 곳, 아니 거기 말고, 여기 저장해, 안내 종료, 얼마나 남았어, 소리 크게, 글씨 크게, 글씨 녹색, 화면 밝게, 좌우 뒤집기, 모두 꺼, 라고 말씀하시면 됩니다")
             null -> {}
         }
     }
@@ -466,37 +539,38 @@ class DriveService : Service() {
 
     fun endTrip() { search++; later = null; if (screen.nav.guiding || screen.goal != null) { target = null; set { copy(goal = null) }; guide.endTrip(); tell("안내를 마칩니다") } else tell("지금은 길안내 중이 아닙니다") }
 
-    fun find(place: String) {
+    fun find(place: String, save: Boolean = false) {
         val my = ++search
         later = null
         val favs = Favs.parse(prefs.favorites)
-        val fav = Favs.exact(place, favs)
+        val fav = if (save) null else Favs.exact(place, favs)
         val key = prefs.restKey
-        if (key.isEmpty()) { tell("카카오 REST API 키를 설정에 넣어 주세요", false); return }
+        if (key.isEmpty()) { saving = null; tell("카카오 REST API 키를 설정에 넣어 주세요", false); return }
         set { copy(message = "'$place' 찾는 중", list = emptyList()) }
         Log2.add("장소 찾기: $place")
         val lat = here?.latitude; val lon = here?.longitude
         Thread {
             val r = runCatching {
-                look(Places(key), place, fav, favs, lat, lon)
+                look(Places(key), place, fav, if (save) emptyList() else favs, lat, lon)
             }
             main.post {
                 if (my != search || !driving) return@post
                 val (one, l) = r.getOrElse { e ->
-                    Log2.add("장소 찾기 오류: ${e.javaClass.simpleName} ${e.message.orEmpty()}")
+                    saving = null; Log2.add("장소 찾기 오류: ${e.javaClass.simpleName} ${e.message.orEmpty()}")
                     tell(if (e is PlaceError) e.message!! else "인터넷 연결이 안 되어 찾지 못했습니다", speech = if (e is PlaceError) e.message!!.lines().first() else null); return@post
                 }
                 when {
                     l.isEmpty() && fav != null -> tell("저장한 '${fav.name}'의 주소를 카카오에서 찾지 못했습니다. 설정에서 주소를 확인해 주세요")
                     l.isEmpty() -> again("'$place', 찾지 못했어요.")
-                    one != null -> go(one)
+                    one != null -> chosen(one)
                     else -> offer(l, 0)
                 }
             }
         }.start()
     }
 
-    fun choose(i: Int) { val p = screen.list.getOrNull(i) ?: return; answered(); go(p) }
+    fun choose(i: Int) { val p = screen.list.getOrNull(i) ?: return; val v = saving; answered(); saving = v; chosen(p) }
+    private fun chosen(p: Place) { if (saving != null) named(Saving(p.address, p.name)) else go(p) }
 
     private fun go(p: Place) {
         fixUntil = System.currentTimeMillis() + FIX_WAIT

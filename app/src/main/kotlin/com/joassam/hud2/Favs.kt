@@ -27,8 +27,14 @@ object Favs {
         .filter { it.second >= if (Words.flat(it.first.name).length < 2) 0.65 else 0.7 }
         .sortedByDescending { it.second }.take(2).map { it.first }
 
+    /** 말로 "여기 저장해" 한 곳은 주소 대신 GPS 자리를 적어 둠. 인터넷 없이도 바로 앎 */
+    fun at(lat: Double, lon: Double) = "%.6f,%.6f (여기 저장)".format(java.util.Locale.US, lat, lon)
+    fun spot(f: Fav): Place? = Regex("^(-?\\d{1,2}\\.\\d{3,}),\\s*(-?\\d{1,3}\\.\\d{3,})(\\s.*)?$").find(f.address)
+        ?.let { Place(f.name, "저장한 자리", it.groupValues[1].toDouble(), it.groupValues[2].toDouble(), -1) }
+
     /** 주소로 자리 찾기. 층·호수·괄호가 붙어 못 찾으면 뒤에서부터 떼어 보되 번지는 남김 */
     fun place(p: Places, f: Fav): Place? {
+        spot(f)?.let { return it }
         val w = f.address.replace(Regex("\\([^)]*\\)"), " ").replace(",", " ").split(Regex("\\s+")).filter { it.isNotEmpty() }
         val number = w.indexOfFirst { it.matches(Regex("(산)?\\d+(-\\d+)?(번지)?")) }
         val tries = listOf(f.address) + (if (number > 0) listOf(w.joinToString(" "), w.take(number + 1).joinToString(" ")) else emptyList())

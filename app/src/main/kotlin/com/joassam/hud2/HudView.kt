@@ -44,7 +44,9 @@ class HudView(c: Context) : View(c) {
         if (w > maxW) p.textSize = maxOf(size * maxW / w * 0.99f, size * 0.6f)
         var u = t
         if (p.measureText(u) > maxW) { while (u.length > 1 && p.measureText("$u…") > maxW) u = u.dropLast(1); u += "…" }
-        c.drawText(u, x, y, p)
+        // 유리에 비치면 가는 획부터 안 보이므로 획을 굵게
+        p.style = Paint.Style.FILL_AND_STROKE; p.strokeWidth = p.textSize * 0.045f; p.strokeJoin = Paint.Join.ROUND
+        c.drawText(u, x, y, p); p.style = Paint.Style.FILL
     }
 
     override fun onDraw(c: Canvas) {
@@ -124,7 +126,7 @@ class HudView(c: Context) : View(c) {
     }
 
     private fun list(c: Canvas, w: Float, h: Float, m: Float) {
-        text(c, if (s.list.size == 1) "여기가 맞나요?" else "몇 번으로 갈까요?", m, h * 0.115f, h * 0.1f, ink.note, w - 2 * m)
+        text(c, if (s.list.size == 1) "여기가 맞나요?" else s.ask, m, h * 0.115f, h * 0.1f, ink.note, w - 2 * m)
         val row = h * 0.25f
         s.list.forEachIndexed { i, q ->
             val top = h * 0.135f + i * row
@@ -139,7 +141,7 @@ class HudView(c: Context) : View(c) {
     }
 
     private fun arrow(c: Canvas, cx: Float, cy: Float, r: Float, deg: Int) {
-        p.color = ink.turn; p.style = Paint.Style.STROKE; p.strokeWidth = r * 0.3f; p.strokeJoin = Paint.Join.ROUND; p.strokeCap = Paint.Cap.BUTT
+        p.color = ink.turn; p.style = Paint.Style.STROKE; p.strokeWidth = r * 0.38f; p.strokeJoin = Paint.Join.ROUND; p.strokeCap = Paint.Cap.BUTT
         val head: Path
         if (deg == 180) {
             c.drawPath(Path().apply { moveTo(cx + r * 0.45f, cy + r * 0.9f); lineTo(cx + r * 0.45f, cy - r * 0.2f)

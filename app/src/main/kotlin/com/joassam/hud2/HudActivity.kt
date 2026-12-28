@@ -13,6 +13,7 @@ import java.lang.ref.WeakReference
 class HudActivity : Activity() {
     lateinit var view: HudView; private set
     private var query: String? = null
+    private val sun = Daylight(this) { look() }
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
@@ -33,7 +34,7 @@ class HudActivity : Activity() {
     /** 좌우 뒤집기와 밝기. 밝기는 이 화면에서만 바뀌고 폰 설정은 건드리지 않음 */
     private fun look() {
         view.scaleX = if (Prefs(this).mirror) -1f else 1f
-        val b = DriveService.screen.bright
+        val b = Daylight.level(DriveService.screen.bright, sun.sunny, Daylight.auto(this))
         if (window.attributes.screenBrightness != b) window.attributes = window.attributes.apply { screenBrightness = b }
     }
 
@@ -50,6 +51,9 @@ class HudActivity : Activity() {
         view.show(DriveService.screen)
         query?.let { q -> query = null; view.postDelayed({ DriveService.live?.find(q) }, 4000) }
     }
+
+    override fun onStart() { super.onStart(); sun.start() }
+    override fun onStop() { sun.stop(); super.onStop() }
 
     override fun onDestroy() {
         if (current?.get() === this) { current = null; DriveService.onChange = null }

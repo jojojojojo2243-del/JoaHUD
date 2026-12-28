@@ -33,6 +33,8 @@ class MainActivity : Activity() {
     private lateinit var model: TextView
     private lateinit var update: TextView
     private lateinit var fav: EditText
+    private var shown = ""
+    private lateinit var light: TextView
     private lateinit var favCount: TextView
     private val tick = object : Runnable { override fun run() { refresh(); box.postDelayed(this, 1000) } }
 
@@ -77,11 +79,12 @@ class MainActivity : Activity() {
         head("5. 자주 가는 곳 (선택)")
         text("저장한 이름을 말하면 그 주소로 안내합니다. 한 줄에 하나씩 \"집=주소\"처럼 적거나 엑셀로 불러오세요. 이 폰에만 저장합니다.", 15f)
         favCount = text("", 15f)
+        shown = prefs.favorites
         fav = field("집=주소", prefs.favorites, false).apply {
             maxLines = 10
             setOnTouchListener { v, _ -> v.parent.requestDisallowInterceptTouchEvent(v.canScrollVertically(1) || v.canScrollVertically(-1)); false }
         }
-        button("자주 가는 곳 저장") { prefs.favorites = fav.text.toString(); refresh(); toast("${Favs.parse(prefs.favorites).size}곳을 저장했습니다") }
+        button("자주 가는 곳 저장") { prefs.favorites = fav.text.toString(); shown = fav.text.toString(); refresh(); toast("${Favs.parse(prefs.favorites).size}곳을 저장했습니다") }
         button("엑셀 파일로 불러오기 (A열 이름, B열 주소)") {
             runCatching {
                 @Suppress("DEPRECATION")
@@ -102,6 +105,8 @@ class MainActivity : Activity() {
             if (DriveService.driving) DriveService.live?.color(n) else prefs.color = n
             (it as Button).text = ink()
         }
+        light = text("", 15f)
+        button("폰의 화면 설정 열기") { open(Intent(Settings.ACTION_DISPLAY_SETTINGS)) }
         button("운전 화면 열기") { HudActivity.open(this) }
         val q = field("글자로 목적지 찾아보기", "", false).apply { inputType = InputType.TYPE_CLASS_TEXT }
         button("이 목적지로 시험") { if (q.text.isBlank()) toast("목적지를 적어 주세요") else HudActivity.open(this, q.text.toString().trim()) }
@@ -155,11 +160,18 @@ class MainActivity : Activity() {
     internal fun take(l: List<Fav>) {
         if (l.isEmpty()) { toast("읽은 곳이 없습니다. A열이 이름, B열이 주소인지 확인해 주세요"); return }
         prefs.favorites = Favs.merge(fav.text.toString(), l)
-        fav.setText(prefs.favorites); refresh()
+        fav.setText(prefs.favorites); shown = prefs.favorites; refresh()
         toast("엑셀에서 ${l.size}곳을 불러왔습니다. 같은 이름은 새 주소로 바꿨습니다")
     }
 
-    override fun onResume() { super.onResume(); tick.run() }
+    override fun onResume() {
+        super.onResume()
+        light.text = if (Daylight.auto(this)) "햇빛에서 더 밝게: 쓸 수 있음 (폰의 자동 밝기가 켜져 있음)"
+            else "햇빛에서 더 밝게: 못 씀. 아래에서 '밝기 최적화'(자동 밝기)를 켜면 햇빛이 강할 때 폰이 화면을 더 밝게 할 수 있습니다. 다른 앱에서는 밝기가 저절로 바뀝니다."
+        // 운전 중 말로 등록한 곳이 옛 글로 덮이지 않게, 손대지 않았으면 새 목록을 보여 줌
+        if (fav.text.toString() == shown && shown != prefs.favorites) { shown = prefs.favorites; fav.setText(shown) }
+        tick.run()
+    }
     override fun onPause() { box.removeCallbacks(tick); super.onPause() }
 
     private fun has(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
@@ -199,7 +211,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val PICK = 7
-        const val COMMANDS = "목적지: 대전역 가자, 집, 본가\n고르기: 1번, 2번, 3번 또는 이름 (읽는 도중에는 첫 번째, 두 번째)\n다른 후보: 다음\n다시 듣기: 다시 읽어 줘\n다시 말하기: 다시\n잘못 갔을 때: 아니, 거기 말고\n그만두기: 취소\n길안내 끝: 안내 종료\n남은 거리와 시간: 얼마나 남았어\n소리: 소리 크게, 소리 작게, 소리 최대\n글씨: 글씨 크게, 글씨 작게, 글씨 최대, 글씨 보통\n글씨 색: 글씨 녹색, 글씨 노란색, 글씨 하늘색, 글씨 하얀색\n밝기: 화면 밝게, 화면 어둡게, 밝기 최대\n거울 보기: 좌우 뒤집기\n끄기: 모두 꺼\n명령 듣기: 도움말"
+        const val COMMANDS = "목적지: 대전역 가자, 집, 본가\n고르기: 1번, 2번, 3번 또는 이름 (읽는 도중에는 첫 번째, 두 번째)\n다른 후보: 다음\n다시 듣기: 다시 읽어 줘\n다시 말하기: 다시\n잘못 갔을 때: 아니, 거기 말고\n그만두기: 취소\n자주 가는 곳 등록: 여기 저장해, 목적지 저장해, 세종시청 저장해\n길안내 끝: 안내 종료\n남은 거리와 시간: 얼마나 남았어\n소리: 소리 크게, 소리 작게, 소리 최대\n글씨: 글씨 크게, 글씨 작게, 글씨 최대, 글씨 보통\n글씨 색: 글씨 녹색, 글씨 노란색, 글씨 하늘색, 글씨 하얀색\n밝기: 화면 밝게, 화면 어둡게, 밝기 최대\n거울 보기: 좌우 뒤집기\n끄기: 모두 꺼\n명령 듣기: 도움말"
         const val LICENSES = "sherpa-onnx (k2-fsa, Apache-2.0)\nONNX Runtime (Microsoft, MIT)\nSilero VAD (MIT)\nSenseVoiceSmall (Alibaba FunASR, FunASR Model License 1.1)\n카카오내비 길찾기 SDK (카카오모빌리티)"
     }
 }
