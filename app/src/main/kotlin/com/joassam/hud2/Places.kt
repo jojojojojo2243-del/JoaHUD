@@ -47,6 +47,7 @@ class Places(private val key: String, private val get: (String) -> Pair<Int, Str
         if (code == 200) return body
         val msg = runCatching { JSONObject(body).optString("message") }.getOrDefault("")
         throw PlaceError(when (code) {
+            400 -> "카카오가 그 말로는 찾지 못했습니다 (오류 400)"
             401 -> "카카오 REST API 키가 맞지 않습니다 (오류 401)"
             403 -> "카카오맵 사용 설정이 꺼져 있거나 권한이 없습니다 (오류 403)"
             429 -> "오늘 쓸 수 있는 검색 횟수를 다 썼습니다 (오류 429)"

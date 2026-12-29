@@ -681,6 +681,8 @@ class DriveService : Service() {
         later = null
         val favs = Favs.parse(prefs.favorites)
         val fav = if (save) null else Favs.exact(place, favs)
+        // 긴 이야기를 장소로 찾으면 카카오가 오류 400을 냄(실제 폰 기록). 혼잣말이 밖으로 나가지 않게도 함
+        if (fav == null && Words.flat(place).length > LONG) { Log2.add("말이 길어 장소로 찾지 않음"); again("말이 길어서 못 알아들었어요. 이름만 짧게 말씀해 주세요."); return }
         val key = prefs.restKey
         if (key.isEmpty()) { saving = null; tell("카카오 REST API 키를 설정에 넣어 주세요", false); return }
         set { copy(message = "'$place' 찾는 중", list = emptyList()) }
@@ -742,7 +744,7 @@ class DriveService : Service() {
 
     companion object {
         /** "뭐가 바뀌었어"의 대답. 새 버전을 낼 때마다 고칠 것 */
-        const val NEWS = "이번 버전부터 버전이나 업데이트를 말로 물어보실 수 있고, 대화하자고 하면 이야기도 나눌 수 있습니다. 지도 보여줘라고 하면 지도도 나옵니다"
+        const val NEWS = "이번 버전부터 몇 버전이냐처럼 편하게 물어보셔도 더 잘 알아듣고, 너무 긴 말은 장소로 찾지 않고 다시 여쭤봅니다"
         /** (바로 떠날 곳, 고를 목록). 저장한 이름 그대로면 바로, 비슷하면 저장한 곳을 목록 맨 위에 놓고 물어봄 */
         internal fun look(p: Places, said: String, fav: Fav?, favs: List<Fav>, lat: Double?, lon: Double?): Pair<Place?, List<Place>> {
             if (fav != null) {
@@ -756,7 +758,7 @@ class DriveService : Service() {
             return if (near.isEmpty()) Places.sure(said, l) to l else null to (near + l).take(9)
         }
 
-        private const val PAGE = 3; private const val TRIES = 2
+        private const val LONG = 30; private const val PAGE = 3; private const val TRIES = 2
         private const val SILENCE = 8000L; private const val HOLD = 900L; private const val HALF_WAIT = 6000L; private const val ECHO_TAIL = 2500L; private const val FIX_WAIT = 12_000L
         private val FILLER = setOf("네", "예", "응", "어", "음", "아", "그", "저기", "어디", "그래")
         private val BRIGHT = listOf(0.15f, 0.35f, 0.65f, 1f)

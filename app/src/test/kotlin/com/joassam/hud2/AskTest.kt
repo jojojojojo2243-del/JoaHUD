@@ -50,6 +50,29 @@ class AskTest {
         assertTrue(good > rows.size * 0.6); assertTrue(bad <= rows.size * 0.02)
     }
 
+    /** 2026-12-29 서브폰 v112의 실제 기록: "너 버전이 몇 버전이냐"를 장소로 찾음 */
+    @Test fun realPhoneVersionQuestion() {
+        say("아이 좋아", "너 버전이 몇 버전이냐"); assertTrue(now.message, now.message.contains("${BuildConfig.VERSION_CODE} 버전"))
+        val rows = javaClass.getResource("/asks2.tsv")!!.readText().lines().filter { '\t' in it }.map { it.split('\t') }
+        var good = 0; var bad = 0
+        rows.groupBy { it[1] }.forEach { (k, v) ->
+            val g = v.count { Asks.of(it[2])?.name == it[0] || it[0] == "VERSION" && Asks.of(it[2]) == Ask.STATE }; val b = v.filter { Asks.of(it[2]) != null }.size - g
+            good += g; bad += b; println("측정 말투 $k: $g/${v.size} 다르게 $b, 장소로 ${v.count { Words.command(it[2]) is Cmd.Go }}")
+        }
+        println("측정 말투 합: $good/${rows.size} 다르게 $bad")
+        assertTrue(good > rows.size * 0.6); assertTrue(bad <= rows.size * 0.02)
+    }
+
+    /** 실제 기록: 길게 한 말이 모두 목적지로 합쳐져 카카오 오류 400 */
+    @Test fun longTalkIsNotSearched() {
+        Prefs(app).restKey = "시험용"
+        val long = "그러니까 내가 어제 말한 그 사람이 오늘 온다고 했는데 아직 연락이 없어서 기다리는 중이라고"
+        say("하이 조아", long); run(1500)
+        assertTrue(now.message, now.message.contains("짧게")); assertTrue(now.listening)
+        assertFalse(Log2.text().contains("장소 찾기: 그러니까"))
+        say("대전광역시 유성구 봉명동 대학로 99번길 12"); run(1500); assertTrue(now.message, now.message.contains("찾는 중") || now.message.contains("찾지 못"))
+    }
+
     @Test fun talkHeardBySpeechEngine() {
         val rows = javaClass.getResource("/talks.tsv")!!.readText().lines().filter { '\t' in it }.map { it.split('\t') }
         val by = rows.groupBy { it[0] }.mapValues { (k, v) -> v.count { r ->
@@ -61,7 +84,7 @@ class AskTest {
     @Test fun liveThingsAreNotMadeUp() { ai { ok("맑습니다") }; for (w in listOf("오늘 날씨 어때", "기름 얼마나 남았는지 알려줘", "오늘 뉴스 알려줘")) { say("하이 조아", w); run(1500); settle(); assertTrue(now.message, "알 수 없습니다" in now.message) }; assertTrue(sent.isEmpty()) }
 
     @Test fun placesAndCommandsStay() {
-        for (w in listOf("대전역", "스타벅스", "버전스 카페", "알아서 식당", "세종 CGV", "맛있어 식당", "업데이트 PC방", "대화역", "대화동 주민센터", "시청", "안녕동", "목적지", "하이마트", "하이마트 가자")) assertTrue(w, Words.command(w) is Cmd.Go)
+        for (w in listOf("대전역", "스타벅스", "버전스 카페", "알아서 식당", "세종 CGV", "맛있어 식당", "업데이트 PC방", "대화역", "대화동 주민센터", "시청", "안녕동", "목적지", "하이마트", "하이마트 가자", "케냐 식당", "너구리 식당", "버드내", "몇 미리", "이니스프리")) assertTrue(w, Words.command(w) is Cmd.Go)
         for (w in listOf("대화역 가자", "맛집 찾아줘", "배고파 식당 안내해줘")) assertTrue(w, Words.command(w) is Cmd.Go)
         assertEquals(Cmd.Left, Words.command("얼마나 남았어")); assertEquals(Cmd.StopGuide, Words.command("안내 종료"))
         for (w in listOf("버전 몇이야", "뭐가 바뀌었어", "심심해", "왜 그래", "하이마트 가자", "하이닉스 가자")) assertNull(w, Words.afterCall(w))
