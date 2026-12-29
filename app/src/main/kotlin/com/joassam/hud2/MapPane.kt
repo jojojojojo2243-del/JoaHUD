@@ -1,9 +1,13 @@
 package com.joassam.hud2
 
 import android.app.Activity
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.SurfaceTexture
 import android.opengl.GLSurfaceView
 import android.os.Handler
@@ -12,6 +16,7 @@ import android.view.Surface
 import android.view.TextureView
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import com.kakaomobility.knsdk.KNSDK
 import com.kakaomobility.knsdk.common.gps.KNGPSData
 import com.kakaomobility.knsdk.common.util.FloatPoint
@@ -20,7 +25,6 @@ import com.kakaomobility.knsdk.map.knmaprenderer.objects.KNMapCameraUpdate
 import com.kakaomobility.knsdk.map.knmapview.KNMapView
 import com.kakaomobility.knsdk.map.knmapview.idl.KNMapRouteProperties
 import com.kakaomobility.knsdk.map.knmapview.idl.KNMapViewApi
-import com.kakaomobility.knsdk.map.uicustomsupport.renewal.KNMapUserLocation
 import com.kakaomobility.knsdk.map.uicustomsupport.renewal.theme.base.KNMapRouteTheme
 import com.kakaomobility.knsdk.map.uicustomsupport.renewal.theme.base.KNMapTheme
 import com.kakaomobility.knsdk.trip.kntrip.knroute.KNRoute
@@ -81,15 +85,17 @@ data class Look(val low: Int, val high: Int, val busy: Float) {
 }
 
 /** 카카오 지도를 그리는 한 가지 방법. 두 방법이 같은 명령을 받음 */
-private class Drawn(val api: KNMapViewApi, val me: () -> KNMapUserLocation?, val size: (Int, Int) -> Unit, val close: () -> Unit)
+private class Drawn(val api: KNMapViewApi, val paint: () -> Unit, val size: (Int, Int) -> Unit, val close: () -> Unit)
 
 /** 운전 화면 왼쪽의 지도. 켤 때 새로 만들고 끌 때 없애서, 꺼져 있으면 폰을 뜨겁게 하지 않음 */
 class MapPane(private val a: Activity, private val root: ViewGroup, private val failed: (String) -> Unit) {
     private val prefs = Prefs(a)
     private var tex: TextureView? = null
     private var map: Drawn? = null
+    private var car: Car? = null
     private var moves = 0
-    private var anchorY = 0.8f
+    private var drawn = false
+    private var anchorY = CAR_Y
     private var zoom = 0
     private var way = 1
     private var tried = 0
@@ -97,7 +103,7 @@ class MapPane(private val a: Activity, private val root: ViewGroup, private val 
 
     fun show(mirror: Boolean, z: Int) {
         zoom = z
-        tex?.let { place(it, mirror); if (map != null) safe { camera(0) }; return }
+        tex?.let { place(it, mirror); car?.let { c -> place(c, mirror) }; if (map != null) safe { camera(0) }; return }
         way = prefs.mapWay; tried = 0
         // 지난번에 지도를 켜다가 앱이 꺼졌으면 같은 방법을 다시 쓰지 않음
         if (prefs.mapTrying) { Log2.add("지난번 지도(방법 $way)를 켜다가 앱이 꺼짐"); way = 3 - way; prefs.mapWay = way; prefs.mapTrying = false; tried = 1 }
@@ -122,14 +128,14 @@ class MapPane(private val a: Activity, private val root: ViewGroup, private val 
     private fun place(v: View, mirror: Boolean) {
         val w = (root.width * HudView.MAP_PART).toInt()
         val p = v.layoutParams
-        if (p == null || p.width != w) v.layoutParams = ViewGroup.LayoutParams(w, ViewGroup.LayoutParams.MATCH_PARENT)
+        if (p == null || p.width != w) v.layoutParams = FrameLayout.LayoutParams(w, ViewGroup.LayoutParams.MATCH_PARENT)
         v.translationX = if (mirror) (root.width - w).toFloat() else 0f
         if (v is TextureView) v.scaleX = if (mirror) -1f else 1f
     }
 
     private fun open(s: SurfaceTexture, t: TextureView, left: Int = 5) {
         try {
-            prefs.mapTrying = true; moves = 0
+            prefs.mapTrying = true; moves = 0; drawn = false
             var why: String? = null
             val m = if (way == 1) official(s, t) else hidden(s) { why = it }
             why?.let { m?.close?.invoke(); Log2.add("지도 오류(방법 $way) $it"); next(t, "지도를 열지 못했습니다 ($it)"); return }
@@ -154,9 +160,7 @@ class MapPane(private val a: Activity, private val root: ViewGroup, private val 
         val mine = drawers() - before
         // 그림 꾸밈 자료를 아직 못 받았으면 그리는 일꾼 없이 껍데기만 줌. 조금 뒤에 다시 함
         if (mine.isEmpty()) { runCatching { c.onDestroy() }; to.release(); return null }
-        c.isVisibleTraffic = false
-        c.routeProperties = road(c.routeProperties)
-        return Drawn(c, { c.userLocation }, { w, h -> c.onUpdateMapSize(w, h) }, {
+        return Drawn(c, { c.isVisibleTraffic = false; c.routeProperties = road() }, { w, h -> c.onUpdateMapSize(w, h) }, {
             runCatching { c.onDestroy() }.onFailure { Log2.add("지도 닫기 오류 ${it.javaClass.simpleName}") }
             // 카카오가 그리던 일꾼을 남겨 두므로 직접 끝내고 나서 그리던 곳을 놓음
             MAIN.postDelayed({ mine.forEach { it.interrupt() } }, 700); MAIN.postDelayed({ to.release() }, 2000)
@@ -174,15 +178,14 @@ class MapPane(private val a: Activity, private val root: ViewGroup, private val 
         if (!said) return null
         tex?.let { place(m, it.scaleX < 0) }
         root.addView(m, 0) // 맨 밑. 실제 그림은 위의 TextureView에 나옴
-        m.post { runCatching { m.isVisibleTraffic = false; m.routeProperties = road(m.routeProperties) } }
-        return Drawn(m, { m.userLocation }, { _, _ -> }, { runCatching { m.onPause() }; root.removeView(m) }) // 그리기를 먼저 멈춤
+        return Drawn(m, { m.isVisibleTraffic = false; m.routeProperties = road() }, { _, _ -> }, { runCatching { m.onPause() }; root.removeView(m) }) // 그리기를 먼저 멈춤
     }
 
-    /** 갈 길은 유리에서 잘 보이게 굵은 녹색으로 */
-    private fun road(p: KNMapRouteProperties?) = p?.apply {
+    /** 갈 길은 유리에서 잘 보이게 굵은 녹색으로. 굵기를 정하지 않은 값이 -1이라 곱하면 안 되고, 카카오 처음 값(5)보다 굵은 값을 바로 줌 */
+    private fun road() = KNMapRouteProperties().apply {
         theme = KNMapRouteTheme.driveNight().apply {
-            lineWidth *= 1.6f; strokeWidth *= 1.6f
-            lineColors = lineColors.apply { normal = HudView.LIME; unknown = HudView.LIME; trafficJamModerate = HudView.LIME }
+            lineWidth = 8f; strokeWidth = 0.7f
+            lineColors = lineColors.apply { normal = HudView.LIME; unknown = HudView.LIME; trafficJamModerate = HudView.LIME; trafficJamHeavy = HudView.LIME; trafficJamVeryHeavy = HudView.LIME; blocked = HudView.LIME }
         }
     }
 
@@ -190,6 +193,7 @@ class MapPane(private val a: Activity, private val root: ViewGroup, private val 
         MapFeed.onRoutes = { a.runOnUiThread { safe { roads() } } }
         MapFeed.onMove = { a.runOnUiThread { safe { camera(900) } } }
         MapFeed.fill()
+        m.paint()
         Log2.add("지도 켜짐 (방법 $way, 길 ${MapFeed.routes.size}개, 내 자리 ${if (spot() != null) "있음" else "없음"}, 자료 ${source()})")
         roads(); camera(0)
     }
@@ -201,11 +205,21 @@ class MapPane(private val a: Activity, private val root: ViewGroup, private val 
             IntArray(b.width * b.height).also { b.getPixels(it, 0, b.width, 0, 0, b.width, b.height) }.also { b.recycle() }.let(Look::of)
         }.getOrNull() ?: Look(0, 0, 0f)
         Log2.add("지도 그림 확인 ${sec}초(방법 $way): 바탕 ${l.low}, 밝은 곳 ${l.high}, 채워진 곳 ${"%.1f".format(l.busy * 100)}%")
-        if (!l.thin) { prefs.mapTrying = false; prefs.mapWay = way; t.setLayerPaint(Paint().apply { colorFilter = ColorMatrixColorFilter(ColorMatrix(l.filter())) }) }
+        if (!l.thin) { prefs.mapTrying = false; prefs.mapWay = way; t.setLayerPaint(Paint().apply { colorFilter = ColorMatrixColorFilter(ColorMatrix(l.filter())) }); drawn = true; mark(t) }
         else if (sec == LAST) {
             prefs.mapTrying = false
             if (tried < 2) next(t, "") else if (l.empty) stop("지도 그림이 나오지 않아 큰 글씨 화면으로 돌아왔습니다. 시동을 끄기 전에 기록 보기를 찍어 주세요")
         }
+    }
+
+    /**
+     * 내 차 표시. 카카오의 내 차 그림이 나오지 않아(v115 사진) 앱이 지도 위에 직접 그림.
+     * 지도가 늘 내 차를 가운데 아래에 놓고 가는 쪽을 위로 돌리므로 자리와 방향이 바뀌지 않음
+     */
+    private fun mark(t: TextureView) {
+        if (car != null || spot() == null) return
+        car = Car(a).also { place(it, t.scaleX < 0); root.addView(it, root.indexOfChild(t) + 1) }
+        Log2.add("내 차 표시 켬")
     }
 
     private fun next(t: TextureView, why: String) {
@@ -227,17 +241,17 @@ class MapPane(private val a: Activity, private val root: ViewGroup, private val 
     private fun camera(ms: Long) {
         val m = map ?: return; val g = spot() ?: return
         val p = FloatPoint(g.pos.x.toFloat(), g.pos.y.toFloat())
-        m.me()?.isVisible = true
         val u = KNMapCameraUpdate().targetTo(p).zoomTo(ZOOMS[(START + zoom).coerceIn(0, ZOOMS.lastIndex)]).tiltTo(35f).anchorTo(FloatPoint(0.5f, anchorY))
         if (g.angle in 0..360) u.bearingTo(g.angle.toFloat())
         if (ms == 0L) m.api.moveCamera(u, true, false) else m.api.animateCamera(u, ms, true, false)
         MapFeed.at?.location?.let { if (MapFeed.routes.isNotEmpty()) m.api.cullPassedRoute(it, true) }
         // 문서와 카카오 완성 화면의 위아래 기준이 서로 달라서, 내 차가 화면 위쪽에 놓이면 한 번 뒤집음
+        if (drawn) tex?.let(::mark)
         val h = tex?.height ?: 0
         if (++moves == 4 && h > 0) {
             val y = m.api.katecToScreen(p).y / h
             Log2.add("지도 내 차 자리: 위에서 ${(y * 100).toInt()}%")
-            if (y in 0f..0.4f) anchorY = 0.2f
+            if (y in 0f..0.4f) anchorY = 1 - CAR_Y
         }
     }
 
@@ -250,6 +264,7 @@ class MapPane(private val a: Activity, private val root: ViewGroup, private val 
         tex = null; map = null; prefs.mapTrying = false
         m?.close?.invoke()
         t?.let { root.removeView(it) }
+        car?.let { root.removeView(it) }; car = null
         if (m != null) Log2.add("지도 꺼짐")
     }
 
@@ -260,6 +275,8 @@ class MapPane(private val a: Activity, private val root: ViewGroup, private val 
         private val CHECKS = listOf(3, 6, 12, 25)
         private const val LAST = 12
         /** 작을수록 가까이. 카카오 완성 화면의 처음 값이 1 */
+        /** 내 차가 놓이는 높이(위에서부터). v115 사진에서 길이 이 높이에서 가운데를 지남 */
+        const val CAR_Y = 0.8f
         val ZOOMS = floatArrayOf(0.5f, 0.75f, 1f, 1.5f, 2.5f, 4f, 7f)
         const val START = 2
         /** 지도 그림을 어디서 받는지. 암호화 안 된 주소(http)면 이 앱이 막으므로 원인을 가릴 때 봄 */
@@ -268,5 +285,17 @@ class MapPane(private val a: Activity, private val root: ViewGroup, private val 
             address(c.getMethod("g").invoke(null) as String, c.getMethod("h").invoke(null) as Int)
         }.getOrDefault("모름")
         internal fun address(url: String, port: Int) = if (url.isBlank()) "주소 없음" else runCatching { java.net.URI(if ("://" in url) url else "none://$url").let { "${it.scheme}://${it.host} $port" } }.getOrDefault("모름")
+    }
+}
+
+/** 내 차: 녹색 길 위에서도 보이게 검은 테두리를 두른 노란 화살표. 끝이 아니라 몸통 가운데가 내 자리 */
+class Car(c: Context) : View(c) {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeJoin = Paint.Join.ROUND; style = Paint.Style.FILL_AND_STROKE }
+    private val a = Path()
+    override fun onDraw(c: Canvas) {
+        val r = height * 0.085f; val x = width / 2f; val y = height * MapPane.CAR_Y
+        a.rewind(); a.moveTo(x, y - r); a.lineTo(x + r * .8f, y + r); a.lineTo(x, y + r * .5f); a.lineTo(x - r * .8f, y + r); a.close()
+        p.strokeWidth = r * .4f; p.color = Color.BLACK; c.drawPath(a, p)
+        p.strokeWidth = r * .06f; p.color = Color.rgb(255, 230, 0); c.drawPath(a, p)
     }
 }

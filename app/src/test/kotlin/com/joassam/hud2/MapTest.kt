@@ -90,6 +90,33 @@ class MapTest {
         assertTrue("녹색 길", out(light, 255) > 220)
     }
 
+    @Test fun carMarkSitsAtTheMapsCarSpot() {
+        val w = 960; val h = 720; val v = Car(app).apply { measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(h, View.MeasureSpec.EXACTLY)); layout(0, 0, w, h) }
+        val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888); b.eraseColor(HudView.LIME); v.draw(Canvas(b))
+        assertEquals(android.graphics.Color.rgb(255, 230, 0), b.getPixel(w / 2, (h * MapPane.CAR_Y).toInt()))
+        assertTrue("검은 테두리", (0 until w).any { b.getPixel(it, (h * MapPane.CAR_Y).toInt()) == android.graphics.Color.BLACK }); assertEquals("지도는 가리지 않음", HudView.LIME, b.getPixel(w / 2, h / 2))
+        File("build/shots").mkdirs(); File("build/shots/car.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    /** 가상 폰에서 나온 오류: 화면에 이미 올린 그림의 자리를 바꾸면 앱이 꺼졌음 */
+    @Test fun placingShownViewsDoesNotCrash() {
+        val act = Robolectric.buildActivity(android.app.Activity::class.java).setup().get(); val root = android.widget.FrameLayout(act); act.setContentView(root)
+        fun lay(w: Int) { root.measure(View.MeasureSpec.makeMeasureSpec(w, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY)); root.layout(0, 0, w, 720) }
+        lay(1600); val pane = MapPane(act, root) {}; val car = Car(act)
+        val place = MapPane::class.java.getDeclaredMethod("place", View::class.java, Boolean::class.java).apply { isAccessible = true }
+        place.invoke(pane, car, true); root.addView(car); lay(1600); assertEquals(960, car.width); assertEquals(640f, car.translationX)
+        lay(1500); place.invoke(pane, car, false); lay(1500); assertEquals(900, car.width); assertEquals(0f, car.translationX)
+    }
+
+    @Test fun routeIsThickGreen() {
+        val pane = MapPane(Robolectric.buildActivity(android.app.Activity::class.java).get(), android.widget.FrameLayout(app)) {}
+        val r = MapPane::class.java.getDeclaredMethod("road").apply { isAccessible = true }.invoke(pane) as com.kakaomobility.knsdk.map.knmapview.idl.KNMapRouteProperties
+        val t = r.theme; assertEquals(HudView.LIME, t.lineColors.normal); assertEquals(HudView.LIME, t.lineColors.trafficJamHeavy); assertTrue(r.isVisible)
+        // 카카오에서 -1은 "정하지 않음". v112~v115는 여기에 곱해 -1.6이 되었음
+        assertTrue(t.lineWidth > 5f); assertTrue(t.strokeWidth > 0f)
+        assertTrue(t.javaClass.methods.first { it.name.startsWith("isVisibleRoute") && it.parameterCount == 0 && it.returnType == Boolean::class.java }.invoke(t) as Boolean)
+    }
+
     @Test fun mapSourceHidesTheRest() {
         assertEquals("http://a.example.com 80", MapPane.address("http://a.example.com/x?k=1", 80))
         assertEquals("none://a.example.com 443", MapPane.address("a.example.com", 443)); assertEquals("주소 없음", MapPane.address("", 0))
