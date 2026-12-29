@@ -744,7 +744,7 @@ class DriveService : Service() {
 
     companion object {
         /** "뭐가 바뀌었어"의 대답. 새 버전을 낼 때마다 고칠 것 */
-        const val NEWS = "이번 버전부터 몇 버전이냐처럼 편하게 물어보셔도 더 잘 알아듣고, 너무 긴 말은 장소로 찾지 않고 다시 여쭤봅니다"
+        const val NEWS = "이번 버전은 지도 자리가 검게 나오던 문제를 고치려고 지도를 그리는 방법을 바꿨습니다. 그림이 안 나오면 큰 글씨 화면으로 돌아가고 알려 드립니다"
         /** (바로 떠날 곳, 고를 목록). 저장한 이름 그대로면 바로, 비슷하면 저장한 곳을 목록 맨 위에 놓고 물어봄 */
         internal fun look(p: Places, said: String, fav: Fav?, favs: List<Fav>, lat: Double?, lon: Double?): Pair<Place?, List<Place>> {
             if (fav != null) {

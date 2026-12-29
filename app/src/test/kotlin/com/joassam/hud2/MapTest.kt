@@ -74,6 +74,29 @@ class MapTest {
         a.pause().stop().destroy()
     }
 
+    private fun px(share: Float, bright: Int, base: Int = 0) = IntArray(14400) { val v = if (it < 14400 * share) bright else base; android.graphics.Color.rgb(v / 2, v, v / 3) }
+
+    @Test fun blackPictureIsNoticed() {
+        assertTrue(Look.of(px(0f, 0)).empty); assertTrue("한 가지 색으로만 칠해져도", Look.of(px(0f, 0, 60)).empty); assertTrue(Look.of(IntArray(0)).empty)
+        val icon = Look.of(px(0.008f, 200)); assertTrue("내 차 그림만", icon.thin); assertFalse(icon.empty)
+        assertFalse("도로가 나온 밤 지도", Look.of(px(0.1f, 90, 25)).thin)
+    }
+
+    @Test fun contrastFollowsThePicture() {
+        fun out(l: Look, v: Int) = l.filter().let { v * it[0] + it[4] }
+        val dark = Look.of(px(0.1f, 60, 25)); assertEquals(60, dark.high); assertEquals(25, dark.low)
+        assertTrue("어두운 도로도 보이게", out(dark, 60) > 110); assertTrue("바탕은 검게", out(dark, 25) < 30)
+        val light = Look.of(px(0.1f, 240, 25)); assertTrue(out(light, 240) in 200f..256f); assertTrue(out(light, 25) < 25)
+        assertTrue("녹색 길", out(light, 255) > 220)
+    }
+
+    @Test fun mapSourceHidesTheRest() {
+        assertEquals("http://a.example.com 80", MapPane.address("http://a.example.com/x?k=1", 80))
+        assertEquals("none://a.example.com 443", MapPane.address("a.example.com", 443)); assertEquals("주소 없음", MapPane.address("", 0))
+    }
+
+    @Test fun crashWhileOpeningIsRemembered() { val p = Prefs(app); assertEquals(1, p.mapWay); p.mapTrying = true; assertTrue(Prefs(app).mapTrying); p.mapTrying = false; p.mapWay = 2; assertEquals(2, Prefs(app).mapWay) }
+
     @Test fun drawings() {
         val v = HudView(app).apply { measure(View.MeasureSpec.makeMeasureSpec(1600, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY)); layout(0, 0, 1600, 720) }
         val nav = Nav(true, "우회전", 90, 340, "유성대로", "오른쪽 방향", 520, 12_400, 1500, "신호·과속 단속", 60, 280)

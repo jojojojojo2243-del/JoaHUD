@@ -36,6 +36,14 @@ class Prefs(c: Context) {
             if (before.isNotEmpty()) Log2.add("예전 앱의 자주 가는 곳 ${before.size}곳을 이어받음")
         }
     }
+    /** 지도를 그리는 두 방법 가운데 이 폰에서 그림이 나온 것 */
+    var mapWay: Int
+        get() = p.getInt("map_way", 1).coerceIn(1, 2)
+        set(v) = p.edit().putInt("map_way", v).apply()
+    /** 지도를 켜는 중. 켜다가 앱이 꺼지면 남아 있어서 다음에 알 수 있도록 바로 적음 */
+    var mapTrying: Boolean
+        get() = p.getBoolean("map_trying", false)
+        set(v) { p.edit().putBoolean("map_trying", v).commit() }
     var mirror: Boolean
         get() = p.getBoolean("mirror", old.getBoolean("mirror_h", true))
         set(v) = p.edit().putBoolean("mirror", v).apply()
