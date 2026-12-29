@@ -21,6 +21,10 @@ sealed interface Cmd {
     data object AllOff : Cmd
     data object Left : Cmd
     data object Help : Cmd
+    /** 앱이 스스로 답하는 물음 */
+    data class Tell(val q: Ask) : Cmd
+    /** 자유 대화. 빈 말 = "대화하자" */
+    data class Talk(val said: String) : Cmd
     data object MapOn : Cmd
     data object MapOff : Cmd
     /** "지도"만 들림: 꺼져 있으면 켜고, 켜져 있으면 끔 */
@@ -167,13 +171,19 @@ object Words {
         // "하이좋 목적지 저장해"처럼 부름의 끝이 잘려도 뒤가 틀림없는 명령이면 받아들임
         Regex("^(하이|하의|헤이|화이|카이)(좋와|조한|좋|조|즈)").find(t)?.takeIf { CALL.find(t) == null }?.let {
             val r = t.substring(it.range.last + 1)
-            return if (r.length >= 3 && command(r, strict = true) != null) restSpaced(raw, r) else null
+            return if (r.length >= 3 && command(r, strict = true) != null) restSpaced(raw, r) else null // "하이조 …"
+        }
+        // "조아"가 통째로 사라진 "하이 대화하자", "하이 버전 몇이야". 장소("하이마트 가자")는 여기서 받지 않음
+        Regex("^(하이|하의|헤이|화이)").find(t)?.takeIf { CALL.find(t) == null }?.let {
+            val r = t.substring(it.range.last + 1); val c = command(r, strict = true)
+            return if (c is Cmd.Tell || c is Cmd.Talk) restSpaced(raw, r) else null
         }
         val m = CALL.find(t) ?: return null
         val rest = t.substring(m.range.last + 1)
         if (rest.all { it == '아' }) return "" // "조아아"처럼 끌어 부름. "아주대병원"의 "아"는 떼지 않음
         // 이어진 말이 명령일 때만 받아들임 → "사이 좋아 보여", "이 조화 예쁘다"에 반응하지 않음
         if (command(rest, strict = true) != null) return restSpaced(raw, rest)
+        if (SURE.containsMatchIn(t) && rest.length >= 4 && Asks.chatty(rest)) return restSpaced(raw, rest)
         return if (SURE.containsMatchIn(t) && rest.length in 2..12 && !Regex("^(이)?(라고|라는|하고|라니)").containsMatchIn(rest) && !rest.endsWith("요") && !rest.endsWith("다") && !rest.startsWith("보")) "" else null
     }
 
@@ -242,6 +252,9 @@ object Words {
         if (CANCEL.matches(t)) return Cmd.Cancel
         CONTROL.firstOrNull { it.first.matches(t) }?.let { return it.second }
         save(raw, t)?.let { return it }
+        Asks.of(raw)?.let { return Cmd.Tell(it) }
+        if (Asks.start(raw)) return Cmd.Talk("")
+        if (!strict && Asks.chatty(raw)) return Cmd.Talk(raw.trim())
         if (VERB.matches(t)) return if (strict) null else Cmd.Where
         val m = GO.find(t)
         if (m != null && m.range.first >= 1) {

@@ -23,6 +23,8 @@ class Prefs(c: Context) {
     private val old = c.applicationContext.getSharedPreferences("hud", Context.MODE_PRIVATE)
     var nativeKey by Str("native_key")
     var restKey by Str("rest_key")
+    /** 자유 대화용 제미나이 무료 키. 없으면 자유 대화만 안 됨 */
+    var geminiKey by Str("gemini_key")
     /** 자주 가는 곳: 한 줄에 하나씩 "집=주소" */
     var favorites by Str("favorites")
     init {

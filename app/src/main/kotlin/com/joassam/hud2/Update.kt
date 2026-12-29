@@ -21,6 +21,7 @@ import java.net.URL
 object Update {
     class Found(val code: Int, val url: String, val size: Long)
 
+    const val LATEST = "가장 새 버전입니다"
     @Volatile var status = ""; private set
     @Volatile private var busy = false
     /** 설치 승인이 필요할 때 안드로이드가 준 승인 창 */
@@ -55,7 +56,7 @@ object Update {
             h.inputStream.bufferedReader().readText()
         } finally { h.disconnect() }
         val n = newest(json, BuildConfig.VERSION_CODE)
-        if (n == null) { status = "가장 새 버전입니다"; return true }
+        if (n == null) { status = LATEST; return true }
         if (waiting(c) >= n.code) { status = "새 버전 ${n.code}을 받아 두었습니다"; return true }
         val part = File(c.filesDir, "update-${n.code}.part")
         c.filesDir.listFiles()?.filter { it.name.startsWith("update-") && it != part }?.forEach { it.delete() }

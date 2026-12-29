@@ -61,6 +61,11 @@ class MainActivity : Activity() {
         }
         keys = text("", 15f)
 
+        text("자유 대화 (안 넣어도 다른 기능은 모두 됨)\n구글 제미나이 무료 키를 넣고 \"하이 조아, 대화하자\"라고 하면 이야기를 나눌 수 있습니다. 하신 말의 글자가 구글로 가고, 무료 키는 구글이 그 내용을 제품 개선에 쓰며 사람이 볼 수도 있습니다. 위치, 목적지, 자주 가는 곳은 앱이 보내지 않습니다. 이름, 주소, 비밀번호는 말하지 마세요. 만 18세 이상만 쓸 수 있습니다. 키에 결제 수단을 연결하지 않으면 요금이 나오지 않습니다.", 15f)
+        val gemini = field("제미나이 키", prefs.geminiKey, true)
+        button("제미나이 키 저장") { prefs.geminiKey = gemini.text.toString(); toast(if (prefs.geminiKey.isEmpty()) "제미나이 키를 지웠습니다" else "이 폰의 앱 안에만 저장했습니다"); refresh() }
+        button("제미나이 무료 키 받는 곳 열기") { open(Intent(Intent.ACTION_VIEW, Uri.parse("https://aistudio.google.com/apikey"))) }
+
         head("3. 권한 허용")
         perms = text("", 15f)
         button("위치, 마이크, 알림 허용") {
@@ -178,7 +183,7 @@ class MainActivity : Activity() {
     private fun mark(ok: Boolean, t: String) = (if (ok) "✓ " else "✗ ") + t
 
     private fun refresh() {
-        keys.text = mark(prefs.nativeKey.isNotEmpty(), "네이티브 앱 키") + "\n" + mark(prefs.restKey.isNotEmpty(), "REST API 키")
+        keys.text = mark(prefs.nativeKey.isNotEmpty(), "네이티브 앱 키") + "\n" + mark(prefs.restKey.isNotEmpty(), "REST API 키") + "\n" + (if (prefs.geminiKey.isNotEmpty()) "✓ 제미나이 키" else "제미나이 키 없음 (자유 대화만 안 됨)")
         val n = Favs.parse(prefs.favorites).size
         favCount.text = if (n > 0) "✓ ${n}곳 저장되어 있습니다" else "아직 저장한 곳이 없습니다"
         perms.text = listOf(mark(has(Manifest.permission.ACCESS_FINE_LOCATION), "위치"), mark(has(Manifest.permission.RECORD_AUDIO), "마이크"),
@@ -211,7 +216,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val PICK = 7
-        const val COMMANDS = "목적지: 대전역 가자, 집, 본가\n고르기: 1번, 2번, 3번 또는 이름 (읽는 도중에는 첫 번째, 두 번째)\n다른 후보: 다음\n다시 듣기: 다시 읽어 줘\n다시 말하기: 다시\n잘못 갔을 때: 아니, 거기 말고\n그만두기: 취소\n자주 가는 곳 등록: 여기 저장해, 목적지 저장해, 세종시청 저장해\n지도: 지도 보여줘, 지도 꺼, 지도 크게, 지도 작게\n길안내 끝: 안내 종료\n남은 거리와 시간: 얼마나 남았어\n소리: 소리 크게, 소리 작게, 소리 최대\n글씨: 글씨 크게, 글씨 작게, 글씨 최대, 글씨 보통\n글씨 색: 글씨 녹색, 글씨 노란색, 글씨 하늘색, 글씨 하얀색\n밝기: 화면 밝게, 화면 어둡게, 밝기 최대\n거울 보기: 좌우 뒤집기\n끄기: 모두 꺼\n명령 듣기: 도움말"
+        const val COMMANDS = "목적지: 대전역 가자, 집, 본가\n고르기: 1번, 2번, 3번 또는 이름 (읽는 도중에는 첫 번째, 두 번째)\n다른 후보: 다음\n다시 듣기: 다시 읽어 줘\n다시 말하기: 다시\n잘못 갔을 때: 아니, 거기 말고\n그만두기: 취소\n자주 가는 곳 등록: 여기 저장해, 목적지 저장해, 세종시청 저장해\n지도: 지도 보여줘, 지도 꺼, 지도 크게, 지도 작게\n묻기: 버전 몇이야, 업데이트 됐어, 뭐가 바뀌었어, 몇 시에 도착해, 다음에 어디서 돌아, 앞에 단속 있어, 지금 잘 되고 있어, 배터리 얼마나 남았어\n이야기: 대화하자 (끝낼 때는 그만)\n길안내 끝: 안내 종료\n남은 거리와 시간: 얼마나 남았어\n소리: 소리 크게, 소리 작게, 소리 최대\n글씨: 글씨 크게, 글씨 작게, 글씨 최대, 글씨 보통\n글씨 색: 글씨 녹색, 글씨 노란색, 글씨 하늘색, 글씨 하얀색\n밝기: 화면 밝게, 화면 어둡게, 밝기 최대\n거울 보기: 좌우 뒤집기\n끄기: 모두 꺼\n명령 듣기: 도움말"
         const val LICENSES = "sherpa-onnx (k2-fsa, Apache-2.0)\nONNX Runtime (Microsoft, MIT)\nSilero VAD (MIT)\nSenseVoiceSmall (Alibaba FunASR, FunASR Model License 1.1)\n카카오내비 길찾기 SDK (카카오모빌리티)"
     }
 }
