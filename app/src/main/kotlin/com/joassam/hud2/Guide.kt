@@ -205,6 +205,7 @@ class Guide(private val online: () -> Boolean, private val changed: (Nav) -> Uni
         g.guideStateDelegate = this; g.locationGuideDelegate = this; g.routeGuideDelegate = this
         g.safetyGuideDelegate = this; g.voiceGuideDelegate = this
         trip = t; route = null; safety = null; since = System.currentTimeMillis(); lost = false
+        MapFeed.routes(emptyList())
         if (t == null) g.startWithoutTrip() else g.startWithTrip(t, KNRoutePriority.KNRoutePriority_Recommand, 0)
         show()
     }
@@ -223,6 +224,7 @@ class Guide(private val online: () -> Boolean, private val changed: (Nav) -> Uni
             }
         }
         ready = false
+        MapFeed.routes(emptyList()); MapFeed.move(null)
         changed(Nav())
     }
 
@@ -244,7 +246,7 @@ class Guide(private val online: () -> Boolean, private val changed: (Nav) -> Uni
             sectionAverage = (cam as? KNSafety_Section)?.sectionAvrSpeed ?: -1))
     }
 
-    override fun guidanceDidUpdateLocation(g: KNGuidance, l: KNGuide_Location) { here = l.location; show() }
+    override fun guidanceDidUpdateLocation(g: KNGuidance, l: KNGuide_Location) { here = l.location; main.post { if (on) MapFeed.move(l) }; show() }
     override fun guidanceDidUpdateRouteGuide(g: KNGuidance, r: KNGuide_Route) { route = r; show() }
     override fun guidanceDidUpdateSafetyGuide(g: KNGuidance, s: KNGuide_Safety?) { safety = s; show() }
     override fun guidanceDidUpdateAroundSafeties(g: KNGuidance, s: List<KNSafety>?) {}
@@ -262,7 +264,7 @@ class Guide(private val online: () -> Boolean, private val changed: (Nav) -> Uni
         // 목적지를 바꾼 직후 늦게 온 옛 안내의 "끝"으로 새 안내를 끄지 않음
         main.post { if (on && trip != null && System.currentTimeMillis() - since > 5000) { Log2.add("안내 끝"); ended(); drive(null) } }
     }
-    override fun guidanceDidUpdateRoutes(g: KNGuidance, r: List<KNRoute>, m: KNMultiRouteInfo?) {}
+    override fun guidanceDidUpdateRoutes(g: KNGuidance, r: List<KNRoute>, m: KNMultiRouteInfo?) { main.post { if (on && trip != null) MapFeed.routes(r) } }
     override fun guidanceDidUpdateIndoorRoute(g: KNGuidance, r: KNRoute?) {}
 
     override fun shouldPlayVoiceGuide(g: KNGuidance, v: KNGuide_Voice, d: MutableList<ByteArray>) = !quiet()

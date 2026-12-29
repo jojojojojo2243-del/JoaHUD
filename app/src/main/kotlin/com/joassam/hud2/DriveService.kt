@@ -24,6 +24,7 @@ import android.os.BatteryManager
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -40,7 +41,9 @@ data class Screen(
     /** 글씨 크기 단계, 화면 밝기(1 = 최대). 밝기는 저장하지 않아 시동을 걸 때마다 최대로 시작함 */
     val size: Int = 1, val bright: Float = 1f, val color: Int = 0,
     /** 목록이 떴을 때 위에 적는 물음 */
-    val ask: String = "몇 번으로 갈까요?"
+    val ask: String = "몇 번으로 갈까요?",
+    /** 지도를 보여 주는 중, 가까이(-)·멀리(+). 저장하지 않아 시동을 걸 때마다 꺼진 채로 시작함 */
+    val map: Boolean = false, val zoom: Int = 0
 )
 
 /**
@@ -137,6 +140,7 @@ class DriveService : Service() {
         main.removeCallbacks(install); main.postDelayed(lookUpdate, UPDATE_FIRST)
         screen = Screen(size = prefs.size, color = prefs.color); changed()
         if (!ok) { tell("서비스를 시작하지 못했습니다. 기록 보기를 확인해 주세요", false); return }
+        runCatching { getSystemService(PowerManager::class.java).addThermalStatusListener(mainExecutor, heat) }.onFailure { Log2.add("폰 열을 볼 수 없음: ${it.message.orEmpty()}") }
         startLocation()
         if (tts == null) tts = TextToSpeech(this) { if (it == TextToSpeech.SUCCESS) tts?.language = Locale.KOREA else Log2.add("말하기 기능을 못 씀 ($it)") }
         tts?.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
@@ -174,6 +178,7 @@ class DriveService : Service() {
         if (driving) { Log2.add("운전 끝: $why"); main.postDelayed(install, INSTALL_WAIT) }
         driving = false; search++; waiting = false; maybe = false; tries = 0; held = ""; prompt = ""; halfAt = 0; fixUntil = 0; later = null; target = null; askOff = false; saving = null; found = emptyList()
         ear?.stop(); ear = null
+        runCatching { getSystemService(PowerManager::class.java).removeThermalStatusListener(heat) }
         guide.close()
         runCatching { getSystemService(LocationManager::class.java).removeUpdates(where) }
         here = null
@@ -483,13 +488,18 @@ class DriveService : Service() {
             Cmd.Darker -> bright(-1)
             Cmd.Brightest -> bright(100)
             is Cmd.Color -> color(c.n)
+            Cmd.MapOn -> map(true)
+            Cmd.MapOff -> map(false)
+            Cmd.MapFlip -> map(!screen.map)
+            Cmd.MapNear -> zoom(-1)
+            Cmd.MapFar -> zoom(1)
             Cmd.Flip -> { prefs.mirror = !prefs.mirror; tell("좌우를 뒤집었습니다") }
             Cmd.AllOff -> { askOff = true; val m = "모두 끌까요? 끄면 다음 시동 때까지 말로 켤 수 없습니다. 네, 아니요로 말씀해 주세요"; tell(m); set { copy(listening = true) }; waitAnswer(m) }
             Cmd.Left -> screen.nav.let { n ->
                 tell(if (!n.guiding || n.leftMeters < 0) "지금은 길안내 중이 아닙니다" else "${HudView.meters(n.leftMeters)}, ${HudView.time(n.leftSeconds)} 남았습니다",
                     speech = if (!n.guiding || n.leftMeters < 0) null else "${HudView.meters(n.leftMeters).replace("km", "킬로미터").replace(Regex("m$"), "미터")}, ${HudView.time(n.leftSeconds)} 남았습니다")
             }
-            Cmd.Help -> tell("가고 싶은 곳, 아니 거기 말고, 여기 저장해, 안내 종료, 얼마나 남았어, 소리 크게, 글씨 크게, 글씨 녹색, 화면 밝게, 좌우 뒤집기, 모두 꺼, 라고 말씀하시면 됩니다")
+            Cmd.Help -> tell("가고 싶은 곳, 아니 거기 말고, 여기 저장해, 안내 종료, 지도 보여줘, 얼마나 남았어, 소리 크게, 글씨 크게, 글씨 녹색, 화면 밝게, 좌우 뒤집기, 모두 꺼, 라고 말씀하시면 됩니다")
             null -> {}
         }
     }
@@ -513,6 +523,33 @@ class DriveService : Service() {
         val n = if (to < 0) (screen.color + 1) % HudView.COLORS.size else to.coerceIn(0, HudView.COLORS.lastIndex)
         prefs.color = n; set { copy(color = n) }
         tell("글씨를 ${HudView.COLORS[n].name}으로 바꿨습니다")
+    }
+
+    // ───── 지도 ─────
+
+    private fun map(on: Boolean) {
+        when {
+            !on && !screen.map -> tell("지도는 꺼져 있습니다")
+            !on -> { set { copy(map = false) }; tell("지도를 껐습니다") }
+            screen.map -> tell("지도가 켜져 있습니다")
+            !guide.connected -> tell("카카오 길안내가 아직 연결되지 않아 지도를 켤 수 없습니다")
+            hot(getSystemService(PowerManager::class.java).currentThermalStatus) -> tell("폰이 뜨거워서 지도를 켤 수 없습니다. 식은 뒤에 다시 말씀해 주세요")
+            else -> { set { copy(map = true, zoom = 0) }; tell("지도를 켰습니다") }
+        }
+    }
+    private fun zoom(d: Int) {
+        if (!screen.map) { tell("지도가 꺼져 있습니다. 지도 보여줘라고 말씀해 주세요"); return }
+        val z = (screen.zoom + d).coerceIn(-MapPane.START, MapPane.ZOOMS.lastIndex - MapPane.START)
+        val same = z == screen.zoom
+        set { copy(zoom = z) }
+        tell(if (d < 0) (if (same) "지도가 가장 큽니다" else "지도를 크게 했습니다") else if (same) "지도가 가장 작습니다" else "지도를 작게 했습니다")
+    }
+    internal fun mapFailed(why: String) { if (screen.map) { set { copy(map = false) }; tell(why) } }
+    private fun hot(s: Int) = s >= PowerManager.THERMAL_STATUS_SEVERE
+    /** 지도는 폰을 더 뜨겁게 하므로, 폰이 많이 뜨거워지면 지도부터 끔 */
+    internal val heat = PowerManager.OnThermalStatusChangedListener { s ->
+        Log2.add("폰 열 단계 $s" + if (screen.map) " (지도 켜짐)" else "")
+        if (hot(s) && screen.map) { set { copy(map = false) }; tell("폰이 뜨거워서 지도를 껐습니다") }
     }
 
     private fun bright(d: Int) {

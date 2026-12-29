@@ -22,7 +22,7 @@ class HudView(c: Context) : View(c) {
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.DEFAULT_BOLD }
     private val hideBar = Runnable { bar = false; invalidate() }
 
-    init { setBackgroundColor(Color.BLACK); contentDescription = "운전 화면" }
+    init { contentDescription = "운전 화면" }
 
     fun show(x: Screen) { if (x.list != s.list) hits.clear(); s = x; invalidate() }
 
@@ -52,9 +52,14 @@ class HudView(c: Context) : View(c) {
     override fun onDraw(c: Canvas) {
         hits.clear()
         val w = width.toFloat(); val h = height.toFloat(); val m = h * 0.06f
-        if (s.list.isNotEmpty()) list(c, w, h, m) else drive(c, w, h, m)
+        // 지도가 켜져 있으면 왼쪽을 비워 뒤의 지도가 보이게 함
+        val map = s.map && s.list.isEmpty()
+        p.style = Paint.Style.FILL; p.color = Color.BLACK
+        c.drawRect(if (map) w * MAP_PART else 0f, 0f, w, h, p)
+        if (s.list.isNotEmpty()) list(c, w, h, m) else if (map) side(c, w, h) else drive(c, w, h, m)
         val earOk = s.ear == "듣는 중"
-        if (s.message.isEmpty() || s.list.isNotEmpty())
+        if (map) { if (s.listening && s.message.isEmpty()) strip(c, listOf(if (earOk) "● 말씀하세요" else s.ear), w, h, m) }
+        else if (s.message.isEmpty() || s.list.isNotEmpty())
             text(c, if (s.listening && earOk) "● 말씀하세요" else s.ear, m, h * 0.965f, h * 0.075f, if (s.listening) ink.note else if (earOk) ink.main else ORANGE, w * 0.6f)
         if (bar) {
             val b = listOf("좌우 뒤집기" to onFlip, "안내 끝내기" to { bar = false; onEnd() }, "모두 끄기" to onClose)
@@ -114,6 +119,41 @@ class HudView(c: Context) : View(c) {
         note(c, note, w, h, m)
     }
 
+    /** 지도 옆 좁은 자리: 다음 회전, 속도, 단속, 남은 거리 */
+    private fun side(c: Canvas, w: Float, h: Float) {
+        val n = s.nav; val x = w * MAP_PART + h * 0.04f; val right = w - h * 0.05f; val room = right - x
+        val note = s.message.lines().filter { it.isNotBlank() }.take(2)
+        val goal = s.goal
+        val angle = if (n.guiding) n.angle else goal?.angle
+        val far = if (n.guiding) meters(n.turnMeters) else if (goal != null) (if (goal.meters < 0) "목적지" else meters(goal.meters)) else ""
+        if (far.isNotEmpty()) {
+            val r = h * 0.12f
+            if (angle != null) arrow(c, x + r, h * 0.15f, r, angle)
+            val tx = if (angle != null) x + r * 2.2f else x
+            text(c, far, tx, h * 0.2f, h * 0.17f, ink.turn, right - tx)
+            text(c, if (n.guiding) n.turn else goal!!.name, x, h * 0.36f, h * 0.11f, ink.main, room)
+        }
+        val over = n.limit > 0 && s.speed > n.limit
+        val sx = if (n.camera.isNotEmpty() && n.limit > 0) x + h * 0.24f else x
+        text(c, if (s.speed < 0) "--" else "${s.speed}", right, h * 0.66f, h * 0.31f, if (over) RED else ink.main, right - sx, Paint.Align.RIGHT)
+        if (n.camera.isNotEmpty()) {
+            if (n.limit > 0) {
+                val r = h * 0.1f; p.style = Paint.Style.STROKE; p.strokeWidth = r * 0.18f; p.color = RED; c.drawCircle(x + r, h * 0.55f, r * 0.9f, p)
+                text(c, "${n.limit}", x + r, h * 0.55f + r * 0.33f, r * 0.95f, ink.main, r * 1.4f, Paint.Align.CENTER)
+            }
+            text(c, n.camera + " " + if (n.sectionAverage >= 0) "평균 ${n.sectionAverage}" else meters(n.cameraMeters), x, h * 0.79f, h * 0.085f, if (n.limit in 1 until n.sectionAverage) RED else ink.note, room)
+        }
+        if (n.guiding && n.leftMeters >= 0) text(c, "${meters(n.leftMeters)}" + if (n.leftSeconds >= 0) "  ${time(n.leftSeconds)}" else "", x, h * 0.93f, h * 0.1f, ink.main, room)
+        else if (s.speed < 0) text(c, "위치 찾는 중", x, h * 0.93f, h * 0.09f, ink.main, room)
+        if (note.isNotEmpty()) strip(c, note, w, h, h * 0.06f)
+    }
+
+    /** 지도 위에 알림을 쓸 때는 아래쪽을 검게 깔고 씀 */
+    private fun strip(c: Canvas, t: List<String>, w: Float, h: Float, m: Float) {
+        p.style = Paint.Style.FILL; p.color = Color.BLACK; c.drawRect(0f, h * 0.71f, w, h, p)
+        note(c, t, w, h, m)
+    }
+
     /** 알림은 아래쪽 전체를 씀. 한 줄에 안 들어가면 두 줄로 나눔 */
     private fun note(c: Canvas, note: List<String>, w: Float, h: Float, m: Float) {
         if (note.isEmpty()) return
@@ -162,7 +202,9 @@ class HudView(c: Context) : View(c) {
         val ORANGE = Color.rgb(255, 180, 70)
         /** 글씨 색. main: 대부분의 글씨, turn: 화살표와 거리, note: 알림과 단속. 흰색은 하얀 도로와 겹치면 안 보여 처음 색으로 쓰지 않음 */
         class Ink(val name: String, val main: Int, val turn: Int, val note: Int)
-        private val LIME = Color.rgb(0, 255, 80); private val SKY = Color.rgb(0, 225, 255); private val LEMON = Color.rgb(255, 230, 0)
+        /** 지도가 차지하는 너비 */
+        const val MAP_PART = 0.6f
+        val LIME = Color.rgb(0, 255, 80); private val SKY = Color.rgb(0, 225, 255); private val LEMON = Color.rgb(255, 230, 0)
         val COLORS = listOf(Ink("녹색", LIME, LIME, LEMON), Ink("노란색", LEMON, LEMON, LIME), Ink("하늘색", SKY, SKY, LEMON), Ink("하얀색", Color.WHITE, GREEN, YELLOW))
         /** 글씨 크기 단계: 작게, 보통, 크게, 가장 크게 */
         val SIZES = floatArrayOf(0.8f, 1f, 1.2f, 1.45f)

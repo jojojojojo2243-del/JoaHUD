@@ -21,6 +21,12 @@ sealed interface Cmd {
     data object AllOff : Cmd
     data object Left : Cmd
     data object Help : Cmd
+    data object MapOn : Cmd
+    data object MapOff : Cmd
+    /** "지도"만 들림: 꺼져 있으면 켜고, 켜져 있으면 끔 */
+    data object MapFlip : Cmd
+    data object MapNear : Cmd
+    data object MapFar : Cmd
     /** 자주 가는 곳 등록. where: ""(물어봄), HERE, GOAL, 또는 찾을 곳. name: 부를 이름("" = 물어봄) */
     data class Save(val where: String, val name: String = "") : Cmd
     /** "가자"만 들림: 어디인지 다시 물어야 함 */
@@ -64,6 +70,7 @@ object Words {
         val soft = "(를|을|좀|더|조금|아주|많이)*"; val end = "(해|해줘|줘|봐|해봐|주세요|해주세요|줄래|요)?$"
         val top = "(최대|최고|제일|가장|끝까지)(로|크게|밝게|높게|큰걸로|밝은걸로)?(키워|올려|높여)?"
         val sound = "^(안내|음성|말)?(소리|볼륨|음량|음성|목소리)(크기)?$soft"; val size = "^(화면)?(글씨|글자)(크기)?$soft"
+        val map = "(지금|지지?도|지지?독|집도|지득|지도지도|치도|시도|식도|지드|독|도|또)"
         val ink = "^(화면)?((글씨|글자)(색|색깔|색상)?|(색|색깔|색상))$soft"; val to = "(으로|로)?(바꿔|변경|해)?$end"
         listOf(
             "$sound$top$end" to Cmd.Loudest, "$sound(크게|키워|올려|높여)$end" to Cmd.Louder, "$sound(작게|줄여|내려|낮춰)$end" to Cmd.Quieter,
@@ -80,6 +87,11 @@ object Words {
             "^(얼마나|몇분|몇분이나|몇키로|몇킬로|언제)(더)?(남았어|남았지|남았니|걸려|가야돼|가야해|도착해)$end" to Cmd.Left,
             "^(남은|도착)(거리|시간)(이|은)?(얼마야|얼마나돼|몇분이야|알려)?$end" to Cmd.Left,
             "^(도움말|명령어|사용법|뭐라고말해|뭐라고해|뭐라고하면돼)(알려)?$end" to Cmd.Help,
+            // 엔진이 "지도"를 "지독", "집도", "지지도", "도"로도 적음 (maps.tsv)
+            "^${map}?(좀|를|한번)*(보여|띄워|띄|띄웠|뛰어|피워)(줘|죠|져|주|조)(요|오)?$" to Cmd.MapOn, "^${map}(좀|를)*(켜|켜줘|켜죠|켜져|켜봐|교줘|표줘|보자|볼래|봐|화면|화면켜|화면보여줘|보여|띄워)(요)?$" to Cmd.MapOn,
+            "^${map}(좀|를)*(꺼|거|커)(워)?(줘|죠|져)?(요)?$" to Cmd.MapOff, "^${map}(좀|를)*(닫아|다아|다다|숨겨|없애|그만|그만봐|그어줘|치워)(줘)?$" to Cmd.MapOff,
+            "^${map}(좀|를|더)*(크게|크게게|가까이|확대|키워)$end" to Cmd.MapNear, "^${map}(좀|를|더)*(작게|멀리|축소|줄여|넓게|찾기게)$end" to Cmd.MapFar,
+            "^지도$" to Cmd.MapFlip,
             "^다시(한번)?(읽어|말해|들려)$end" to Cmd.Reread,
             "^(아니)?(다시|다시할게|다시말할게)$" to Cmd.Again,
             "^(다음|다음거|다른거|다른곳|더보여|다음보여|없어|여기없어)$end" to Cmd.More
@@ -148,6 +160,8 @@ object Words {
     fun afterCall(raw: String): String? {
         val t = flat(raw)
         if (ALONE.matches(t) || UNSURE.matches(t)) return ""
+        // 부름이 잘리거나 뭉개지고 "지도 보여줘", "지도 꺼"만 또렷이 남는 때가 많음. 잘못 받아도 지도만 켜지고 꺼지므로 받아들임
+        MAP.find(t)?.let { return it.groupValues[1] }
         // "아 좋아 …"는 흔한 말이라, 뒤가 명령이어도 바로 하지 않고 되물음
         WEAK.find(t)?.let { return if (command(t.substring(it.range.last + 1), strict = true) != null) "" else null }
         // "하이좋 목적지 저장해"처럼 부름의 끝이 잘려도 뒤가 틀림없는 명령이면 받아들임
@@ -162,6 +176,8 @@ object Words {
         if (command(rest, strict = true) != null) return restSpaced(raw, rest)
         return if (SURE.containsMatchIn(t) && rest.length in 2..12 && !Regex("^(이)?(라고|라는|하고|라니)").containsMatchIn(rest) && !rest.endsWith("요") && !rest.endsWith("다") && !rest.startsWith("보")) "" else null
     }
+
+    private val MAP = Regex("^(?:(?:하이|하아이|아이|다이|가이|좋|조|하|아|총아|쇼아)[가-힣]{0,3}?)?(지지?도(?:보여줘|켜줘|띄워줘|꺼|꺼줘|크게|작게))$")
 
     fun unsure(raw: String) = UNSURE.matches(flat(raw))
     fun half(raw: String) = HALF.matches(flat(raw))
