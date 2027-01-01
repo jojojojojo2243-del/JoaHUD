@@ -43,4 +43,22 @@ class WordsTest {
             println("측정 소음 $snr: 부름 $call/$cn, 이어말하기 끝까지 $full/$fn, 엉뚱 ${bad.size} $bad")
         }
     }
+
+    /** 들를 곳과 길 종류. 합성 목소리 10개를 앱과 같은 음성 엔진에 넣어 적힌 글 (roads.tsv) */
+    @Test fun viaAndRoads() {
+        val n = HashMap<String, IntArray>()
+        for (l in javaClass.getResource("/roads.tsv")!!.readText().lines().filter { it.isNotBlank() }) {
+            val (k, said, got) = l.split("\t"); if (k == "RESUME") continue
+            val c = Words.command(got, strict = true); val ok = if (k == "VIA") c is Cmd.Via else c == Cmd.Road(Kind.valueOf(k))
+            val a = n.getOrPut(said) { IntArray(2) }; a[1]++; if (ok) a[0]++
+            org.junit.Assert.assertFalse("$got → 다른 길 종류로 들음", c is Cmd.Road && !ok)
+        }
+        n.forEach { (k, v) -> println("$k: ${v[0]}/${v[1]}") }
+        org.junit.Assert.assertTrue("전체 ${n.values.sumOf { it[0] }}/${n.values.sumOf { it[1] }}", n.values.sumOf { it[0] } >= 210)
+        org.junit.Assert.assertEquals(Cmd.Via("대전역"), Words.command("가는 길에 대전역 들렀다 가자", true)); org.junit.Assert.assertEquals(Cmd.Via("시험 주유소"), Words.command("시험 주유소 들러", true))
+        // 예전에 알아듣던 말이 들를 곳이나 길 종류로 바뀌지 않음
+        for (f in listOf("asks", "asks2", "calls", "maps", "names", "saves", "saves2", "talks", "heard")) for (l in javaClass.getResource("/$f.tsv")!!.readText().lines().filter { it.isNotBlank() }) for (w in l.split("\t"))
+            Words.command(w).let { org.junit.Assert.assertFalse("$f: $w → $it", it is Cmd.Via || it is Cmd.Road) }
+        org.junit.Assert.assertEquals(Cmd.Go("고속도로휴게소"), Words.command("고속도로휴게소 가자")); org.junit.Assert.assertEquals(Cmd.Go("국도식당"), Words.command("국도식당 가자"))
+    }
 }

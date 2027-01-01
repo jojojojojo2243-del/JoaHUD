@@ -142,7 +142,7 @@ class MainActivity : Activity() {
         button("사용한 오픈소스") {
             AlertDialog.Builder(this).setTitle("사용한 오픈소스").setMessage(LICENSES).setPositiveButton("닫기", null).show()
         }
-        text("밖으로 나가는 것: 위치와 목적지가 카카오로 갑니다. 말소리는 폰 안에서만 처리하고 저장하지 않습니다.", 14f)
+        text("밖으로 나가는 것: 위치와 목적지가 카카오로 갑니다. 말소리는 폰 안에서만 처리하고 저장하지 않습니다. 앱 기록은 이 폰 안에만 남기며, 들은 말과 장소 이름은 앱이 꺼지면 사라집니다.", 14f)
         text("버전 ${BuildConfig.VERSION_NAME}", 13f)
         if (prefs.ignition) DriveService.send(this, null)
         if (!DriveService.driving) Update.check(this)
@@ -216,7 +216,7 @@ class MainActivity : Activity() {
 
     companion object {
         private const val PICK = 7
-        const val COMMANDS = "목적지: 대전역 가자, 집, 본가\n고르기: 1번, 2번, 3번 또는 이름 (읽는 도중에는 첫 번째, 두 번째)\n다른 후보: 다음\n다시 듣기: 다시 읽어 줘\n다시 말하기: 다시\n잘못 갔을 때: 아니, 거기 말고\n그만두기: 취소\n자주 가는 곳 등록: 여기 저장해, 목적지 저장해, 세종시청 저장해\n지도: 지도 보여줘, 지도 꺼, 지도 크게, 지도 작게\n묻기: 버전 몇이야, 업데이트 됐어, 뭐가 바뀌었어, 몇 시에 도착해, 다음에 어디서 돌아, 앞에 단속 있어, 지금 잘 되고 있어, 배터리 얼마나 남았어\n이야기: 대화하자 (끝낼 때는 그만)\n길안내 끝: 안내 종료\n남은 거리와 시간: 얼마나 남았어\n소리: 소리 크게, 소리 작게, 소리 최대\n글씨: 글씨 크게, 글씨 작게, 글씨 최대, 글씨 보통\n글씨 색: 글씨 녹색, 글씨 노란색, 글씨 하늘색, 글씨 하얀색\n밝기: 화면 밝게, 화면 어둡게, 밝기 최대\n거울 보기: 좌우 뒤집기\n끄기: 모두 꺼\n명령 듣기: 도움말"
+        const val COMMANDS = "목적지: 대전역 가자, 집, 본가\n들를 곳: 주유소 들렀다 가자\n길 종류: 빠른 길로, 짧은 길로, 무료 도로로, 고속도로로, 추천 길로\n고르기: 1번, 2번, 3번 또는 이름 (읽는 도중에는 첫 번째, 두 번째)\n다른 후보: 다음\n다시 듣기: 다시 읽어 줘\n다시 말하기: 다시\n잘못 갔을 때: 아니, 거기 말고\n그만두기: 취소\n자주 가는 곳 등록: 여기 저장해, 목적지 저장해, 세종시청 저장해\n지도: 지도 보여줘, 지도 꺼, 지도 크게, 지도 작게\n묻기: 버전 몇이야, 업데이트 됐어, 뭐가 바뀌었어, 몇 시에 도착해, 다음에 어디서 돌아, 앞에 단속 있어, 지금 잘 되고 있어, 배터리 얼마나 남았어\n이야기: 대화하자 (끝낼 때는 그만)\n길안내 끝: 안내 종료\n남은 거리와 시간: 얼마나 남았어\n소리: 소리 크게, 소리 작게, 소리 최대\n글씨: 글씨 크게, 글씨 작게, 글씨 최대, 글씨 보통\n글씨 색: 글씨 녹색, 글씨 노란색, 글씨 하늘색, 글씨 하얀색\n밝기: 화면 밝게, 화면 어둡게, 밝기 최대\n거울 보기: 좌우 뒤집기\n끄기: 모두 꺼\n명령 듣기: 도움말"
         const val LICENSES = "sherpa-onnx (k2-fsa, Apache-2.0)\nONNX Runtime (Microsoft, MIT)\nSilero VAD (MIT)\nSenseVoiceSmall (Alibaba FunASR, FunASR Model License 1.1)\n카카오내비 길찾기 SDK (카카오모빌리티)"
     }
 }

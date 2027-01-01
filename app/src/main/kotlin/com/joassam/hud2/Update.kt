@@ -164,7 +164,7 @@ class UpdateReceiver : BroadcastReceiver() {
 
     override fun onReceive(c: Context, i: Intent) {
         if (i.action == Update.RESULT) { Update.result(c, i); return }
-        if (i.action == Intent.ACTION_BOOT_COMPLETED) { if (Prefs(c).ignition) DriveService.send(c, null); return }
+        if (i.action == Intent.ACTION_BOOT_COMPLETED) { if (Prefs(c).ignition) DriveService.send(c, DriveService.BOOT); return }
         if (i.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
         restoreAlerts(c)
         // 새 버전으로 바뀐 직후: 받아 둔 파일을 지우고 시동 기다리기를 다시 시작

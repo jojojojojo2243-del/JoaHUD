@@ -86,12 +86,14 @@ class DriveService : Service() {
     /** 지금 소리 내는 대화 대답. 카카오 안내가 나오면 멈췄다가 안내가 끝난 뒤 다시 말함 */
     private var chatting = ""
     private var guideTalking = false
+    private var guideAt = 0L
     internal var chat = Chat({ prefs.geminiKey })
     /** 자주 가는 곳을 말로 등록하는 중. address가 비면 아직 어디인지 모름, name이 비면 이름을 물을 차례 */
     private data class Saving(val address: String = "", val label: String = "", val name: String = "")
     private var saving: Saving? = null
     /** 안내 중인 목적지 */
     private var target: Place? = null
+        set(v) { field = v; prefs.trip = v?.let { Prefs.Trip(it, false) } }
 
     override fun onBind(i: Intent?): IBinder? = null
 
@@ -112,10 +114,53 @@ class DriveService : Service() {
     override fun onStartCommand(i: Intent?, flags: Int, id: Int): Int {
         when (i?.action) {
             DRIVE -> startDrive()
-            OFF -> stopDrive("닫기를 누름")
-            else -> { if (!driving) foreground(false); if (!prefs.ignition && !driving) stopSelf() }
+            OFF -> { closed(); stopDrive("닫기를 누름") }
+            else -> {
+                if (!driving) foreground(false)
+                if (!prefs.ignition && !driving) stopSelf()
+                if (i?.action == BOOT) { Log2.add("폰이 켜짐"); prefs.closed = false; prefs.revived = emptyList(); revive() }
+                if (i == null) { Log2.add("앱이 꺼졌다가 다시 켜짐"); revive() } // 안드로이드가 되살린 것
+            }
         }
         return if (prefs.ignition) START_STICKY else START_NOT_STICKY
+    }
+
+    // ───── 꺼졌을 때 스스로 다시 켜기 ─────
+
+    /** 사람이 껐으면 시동이 다시 걸릴 때까지 켜지 않음 */
+    private fun closed() { prefs.closed = true; main.removeCallbacks(open) }
+
+    /** 충전 중(시동 걸림)인데 운전 화면이 없으면 띄움. 죽기를 되풀이하면 그만둠 */
+    private fun revive() {
+        if (driving || !prefs.ignition) return
+        if (!plugged(this)) { prefs.closed = false; prefs.trip = null; prefs.alive = 0; return } // 꺼져 있는 사이 시동도 꺼짐
+        if (prefs.closed) return
+        val now = System.currentTimeMillis(); val l = prefs.revived.filter { now - it in 0..REVIVE_TIME } + now
+        prefs.revived = l
+        if (l.size > REVIVE_MOST) { Log2.add("짧은 사이 ${l.size - 1}번 꺼져서 다음 시동까지 쉼"); return }
+        if (l.size > REVIVE_TRIP) { Log2.add("자꾸 꺼져서 목적지 없이 켬"); prefs.trip = null }
+        opens = 0; open.run()
+    }
+    private var opens = 0
+    /** 화면이 안 떴으면 몇 번 더 띄워 봄 */
+    private val open: Runnable = Runnable { openAgain() }
+    private fun openAgain() {
+        main.removeCallbacks(open)
+        if (driving || prefs.closed || !prefs.ignition || !plugged(this) || opens++ >= OPENS) return
+        if (!Settings.canDrawOverlays(this)) { Log2.add("'다른 앱 위에 표시' 권한이 없어 화면을 띄우지 못함"); return }
+        Log2.add("운전 화면을 다시 띄움"); runCatching { HudActivity.open(this) }.onFailure { Log2.add("화면 띄우기 오류: ${it.javaClass.simpleName}") }
+        main.postDelayed(open, OPEN_WAIT)
+    }
+    private val beat: Runnable = Runnable { beat() }
+    private fun beat() { main.removeCallbacks(beat); if (driving) { prefs.alive = System.currentTimeMillis(); main.postDelayed(beat, BEAT) } }
+
+    /** 죽기 전에 안내하던 곳으로 이어 감. 지도는 죽은 까닭일 수 있어 꺼진 채로 둠 */
+    private fun resume(t: Prefs.Trip) {
+        target = t.to
+        Log2.add("안내를 이어 감: ${t.to.name}", "안내를 이어 감")
+        if (t.done) { prefs.trip = t; showGoal(); return }
+        later = t.to
+        tell("${t.to.name}, 안내를 이어 가겠습니다", voice = false) // 위치와 카카오가 준비되면 go()가 소리로 알림
     }
 
     private fun has(p: String) = checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
@@ -144,14 +189,16 @@ class DriveService : Service() {
         main.removeCallbacks(offLater)
         val ok = foreground(true)
         if (driving) { startEar(); if (has(Manifest.permission.ACCESS_FINE_LOCATION)) guide.open(prefs::nativeKey, BuildConfig.VERSION_NAME); return }
-        driving = true
+        val back = prefs.trip?.takeIf { System.currentTimeMillis() - prefs.alive in 0..TRIP_KEEP }
+        driving = true; prefs.closed = false; main.removeCallbacks(open)
         Log2.add("운전 시작")
+        beat(); target = null
         main.removeCallbacks(install); main.postDelayed(lookUpdate, UPDATE_FIRST)
         screen = Screen(size = prefs.size, color = prefs.color); changed()
         if (!ok) { tell("서비스를 시작하지 못했습니다. 기록 보기를 확인해 주세요", false); return }
         runCatching { getSystemService(PowerManager::class.java).addThermalStatusListener(mainExecutor, heat) }.onFailure { Log2.add("폰 열을 볼 수 없음: ${it.message.orEmpty()}") }
         startLocation()
-        if (tts == null) tts = TextToSpeech(this) { if (it == TextToSpeech.SUCCESS) tts?.language = Locale.KOREA else Log2.add("말하기 기능을 못 씀 ($it)") }
+        if (tts == null) tts = TextToSpeech(this) { if (it == TextToSpeech.SUCCESS) { tts?.language = Locale.KOREA; canTalk = true } else Log2.add("말하기 기능을 못 씀 ($it)") }
         tts?.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
         tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             // 끊긴 옛 말의 알림이 늦게 와도 지금 하는 말과 헷갈리지 않게 번호를 봄
@@ -163,6 +210,7 @@ class DriveService : Service() {
         startEar()
         if (has(Manifest.permission.ACCESS_FINE_LOCATION)) guide.open(prefs::nativeKey, BuildConfig.VERSION_NAME)
         else tell("위치 권한이 필요합니다", false)
+        if (back != null) { prefs.paused = null; resume(back) } else { resumeTries = 0; main.postDelayed(askResume, 3000) }
     }
 
     /** 권한이나 음성 자료가 아직 없으면, 준비될 때까지 3초마다 다시 보고 듣기를 시작함 */
@@ -183,7 +231,7 @@ class DriveService : Service() {
     /** 듣기, 안내, 위치, 화면을 한꺼번에 끔. 다음 시동에 아무것도 남지 않게 함 */
     private fun stopDrive(why: String) {
         main.removeCallbacks(offLater); main.removeCallbacks(clearMessage); main.removeCallbacks(silent); main.removeCallbacks(release)
-        main.removeCallbacks(lookUpdate); main.removeCallbacks(startEar)
+        main.removeCallbacks(lookUpdate); main.removeCallbacks(startEar); main.removeCallbacks(beat); main.removeCallbacks(askResume); prefs.alive = 0; canTalk = false
         if (driving) { Log2.add("운전 끝: $why"); main.postDelayed(install, INSTALL_WAIT) }
         driving = false; search++; waiting = false; maybe = false; tries = 0; held = ""; prompt = ""; halfAt = 0; fixUntil = 0; later = null; target = null; askOff = false; talk = false; chatAll = false; chatNo++; chatting = ""; guideTalking = false; chat.clear(); saving = null; found = emptyList()
         ear?.stop(); ear = null
@@ -212,11 +260,31 @@ class DriveService : Service() {
 
     // ───── 시동 (충전 시작 = 켜짐, 충전 끝 = 꺼짐) ─────
 
-    private val offLater = Runnable { if (!plugged(this)) stopDrive("시동 꺼짐") }
+    private val offLater = Runnable { if (!plugged(this)) { pause(); stopDrive("시동 꺼짐") } }
+    /** 가던 중에 시동을 끄면(주유소, 휴게소) 기억해 두었다가 다음 시동에 물어봄. 도착했거나 스스로 끝낸 안내는 아님 */
+    private fun pause() { if (driving) { prefs.paused = prefs.trip?.takeIf { !it.done }; prefs.pausedAt = System.currentTimeMillis() } }
+    private var resumeTries = 0
+    private val askResume: Runnable = Runnable { askResume() }
+    /** 듣기와 말하기가 준비되면 한 번만 물음. 그사이 다른 목적지를 말했으면 묻지 않음. 대답이 없으면 조용히 그만둠 */
+    private fun askResume() {
+        main.removeCallbacks(askResume)
+        val t = prefs.paused ?: return
+        if (!driving || target != null || later != null || System.currentTimeMillis() - prefs.pausedAt !in 0..PAUSE_KEEP || resumeTries++ > 120) { prefs.paused = null; return }
+        if (waiting || guideTalking || !canTalk || screen.ear != "듣는 중") { main.postDelayed(askResume, 1000); return }
+        prefs.paused = null; offerResume(t.to)
+    }
+    internal fun offerResume(p: Place) {
+        Log2.add("가던 곳을 이어 갈지 물음")
+        found = listOf(p); page = 0; tries = 0; saving = null
+        set { copy(list = found, listening = true, ask = "이어서 갈까요?") }
+        val m = "아까 가던 ${p.name}, 이어서 갈까요? 네, 아니요로 말씀해 주세요"
+        tell("이어서 갈까요?", speech = m); waitAnswer(m); maybe = true
+    }
+    private var canTalk = false
     private val power = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
             if (!prefs.ignition) return
-            main.removeCallbacks(offLater)
+            main.removeCallbacks(offLater); main.removeCallbacks(open); prefs.closed = false; prefs.revived = emptyList()
             if (i.action == Intent.ACTION_POWER_DISCONNECTED) { main.postDelayed(offLater, OFF_WAIT); return }
             Log2.add("시동 켜짐")
             if (!Settings.canDrawOverlays(c)) { Log2.add("'다른 앱 위에 표시' 권한이 없어 화면을 띄우지 못함"); return }
@@ -266,14 +334,16 @@ class DriveService : Service() {
         val call = if (half && now - halfAt < HALF_WAIT) "" else Words.afterCall(t)
         halfAt = if (half && call == null) now else 0
         val note = listOf(took, if (during == Sound.APP) "앱이 말하는 중" else if (during == Sound.GUIDE) "안내 소리 중" else "").filter { it.isNotEmpty() }
-        Log2.add("들음: $raw" + (if (note.isEmpty()) "" else " (${note.joinToString()})") + if (call != null) " → 부름" else if (waiting && t.isNotEmpty()) " → 대답" else "")
+        val tail = (if (note.isEmpty()) "" else " (${note.joinToString()})") + if (call != null) " → 부름" else if (waiting && t.isNotEmpty()) " → 대답" else ""
+        Log2.add("들음: $raw$tail", "들음: ${raw.length}글자$tail")
         if (Words.flat(t).isEmpty()) return
         if (during == Sound.APP && call == null && !clear(t)) return // 앱 목소리가 잘못 적힌 것일 수 있음
         val yes = waiting && saving?.address.isNullOrEmpty() && (askOff && Words.yes(t) && !Words.flat(t).contains("좋아") || screen.list.size == 1 && Words.yes(t))
         val fix = if (saving != null && waiting) null else if (waiting && !askOff && !talk || now < fixUntil && !talk) Words.wrong(if (call.isNullOrEmpty()) t else call) else null
         when {
-            yes && askOff -> stopDrive("말로 끔")
+            yes && askOff -> { closed(); stopDrive("말로 끔") }
             yes -> choose(0)
+            maybe && waiting && screen.list.size == 1 && Words.no(t) -> { answered(); tell("네, 필요하면 불러 주세요") } // "이어서 갈까요?"에 아니요
             fix != null && !(waiting && screen.list.isEmpty() && Words.no(t)) -> correct(fix)
             call == "" -> called(Words.unsure(t))
             call != null -> { hush(); act(order(call)) }
@@ -290,7 +360,7 @@ class DriveService : Service() {
     private fun called(unsure: Boolean) {
         hush(); maybe = unsure; tries = 0; search++; chatNo++; talk = false; chatAll = false; chatting = ""
         set { copy(list = emptyList(), listening = true) }
-        askOff = false; saving = null; found = emptyList()
+        askOff = false; saving = null; found = emptyList(); stopping = false
         tell("네, 어디로 갈까요?", voice = ear?.talking != true, speech = "네?")
         waitAnswer("")
     }
@@ -359,7 +429,7 @@ class DriveService : Service() {
         if (!driving) return
         val t = Words.withoutEcho(raw, prompt)
         if (!clear(t)) return
-        Log2.add("끼어듦: $t → 앱이 말을 멈춤")
+        Log2.add("끼어듦: $t → 앱이 말을 멈춤", "끼어듦 → 앱이 말을 멈춤")
         ear?.keepListening(); tts?.stop()
     }
 
@@ -466,7 +536,7 @@ class DriveService : Service() {
     private val silent: Runnable = Runnable { silent() }
     private fun silent() {
         if (!waiting) return
-        if (ear?.busy == true || held.isNotEmpty()) { main.postDelayed(silent, 700); return }
+        if (ear?.busy == true || held.isNotEmpty() || guideTalking && android.os.SystemClock.elapsedRealtime() - guideAt < GUIDE_MAX) { main.postDelayed(silent, 700); return }
         if (askOff) { answered(); tell("끄지 않았습니다"); return }
         if (maybe) { val was = chatAll; chatAll = false; answered(); if (was) tell("대화를 마칩니다"); return }
         again("못 들었어요.")
@@ -485,9 +555,11 @@ class DriveService : Service() {
             is Cmd.Talk -> talkTo(c.said)
             Cmd.Where -> ask("어디로 갈까요?")
             is Cmd.Go -> find(c.place)
+            is Cmd.Via -> if (target == null || !guide.connected) find(c.place) else find(c.place, via = true)
+            is Cmd.Road -> road(c.kind)
             is Cmd.Save -> startSave(c.where, c.name)
             Cmd.StopGuide -> endTrip()
-            Cmd.Cancel -> { search++; later = null; tell("취소했습니다") }
+            Cmd.Cancel -> { search++; if (later != null && later == target) target = null; later = null; tell("취소했습니다") }
             Cmd.Again, Cmd.More, Cmd.Reread -> { search++; ask("네, 어디로 갈까요?") }
             Cmd.Louder -> volume(1)
             Cmd.Quieter -> volume(-1)
@@ -511,7 +583,7 @@ class DriveService : Service() {
                 tell(if (!n.guiding || n.leftMeters < 0) "지금은 길안내 중이 아닙니다" else "${HudView.meters(n.leftMeters)}, ${HudView.time(n.leftSeconds)} 남았습니다",
                     speech = if (!n.guiding || n.leftMeters < 0) null else "${HudView.meters(n.leftMeters).replace("km", "킬로미터").replace(Regex("m$"), "미터")}, ${HudView.time(n.leftSeconds)} 남았습니다")
             }
-            Cmd.Help -> tell("가고 싶은 곳, 아니 거기 말고, 여기 저장해, 안내 종료, 지도 보여줘, 얼마나 남았어, 버전 몇이야, 대화하자, 소리 크게, 글씨 크게, 글씨 녹색, 화면 밝게, 좌우 뒤집기, 모두 꺼, 라고 말씀하시면 됩니다")
+            Cmd.Help -> tell("가고 싶은 곳, 주유소 들렀다 가자, 무료 도로로, 아니 거기 말고, 여기 저장해, 안내 종료, 지도 보여줘, 얼마나 남았어, 버전 몇이야, 대화하자, 소리 크게, 글씨 크게, 글씨 녹색, 화면 밝게, 좌우 뒤집기, 모두 꺼, 라고 말씀하시면 됩니다")
             null -> {}
         }
     }
@@ -618,10 +690,18 @@ class DriveService : Service() {
     }
     /** 길안내 소리가 먼저: 대화 대답을 말하던 중이면 멈추고, 안내가 끝나면 처음부터 다시 말함 */
     internal fun guideVoice(on: Boolean) {
-        guideTalking = on
+        guideTalking = on; if (on) guideAt = android.os.SystemClock.elapsedRealtime()
+        if (waiting && !maybe) { asking(on); return }
         if (!on || !driving || chatting.isEmpty()) return
         val m = chatting; val no = chatNo; chatting = ""
         tts?.stop(); chatSay(m, no, 0)
+    }
+
+    /** 목적지를 묻는 중에 급한 안내가 나오면: 앱은 말을 멈추고, 안내가 끝나면 다시 묻고 처음부터 기다림. 안내에 묻힌 대답은 못 듣기 때문 */
+    private fun asking(on: Boolean) {
+        if (on) { tts?.stop(); return }
+        if (ear?.busy != true && held.isEmpty()) speak(prompt)
+        waitAnswer(prompt)
     }
 
     // ───── 지도 ─────
@@ -662,7 +742,7 @@ class DriveService : Service() {
     /** 카카오는 목적지 가까이 오면 안내를 끝냄. 그 뒤에도 시동을 끄거나 새 목적지로 갈 때까지 목적지를 보여 줌 */
     internal fun arrived() {
         val t = target
-        if (t != null) showGoal()
+        if (t != null) { prefs.trip = Prefs.Trip(t, true); showGoal() }
         tell("목적지 근처입니다")
     }
 
@@ -674,11 +754,12 @@ class DriveService : Service() {
         set { copy(goal = Goal(t.name, t.address, Math.round(h.distanceTo(to)), angle ?: goal?.angle)) }
     }
 
-    fun endTrip() { search++; later = null; if (screen.nav.guiding || screen.goal != null) { target = null; set { copy(goal = null) }; guide.endTrip(); tell("안내를 마칩니다") } else tell("지금은 길안내 중이 아닙니다") }
+    fun endTrip() { search++; val soon = later != null; later = null; if (screen.nav.guiding || screen.goal != null || soon) { target = null; set { copy(goal = null) }; guide.endTrip(); tell("안내를 마칩니다") } else tell("지금은 길안내 중이 아닙니다") }
 
-    fun find(place: String, save: Boolean = false) {
+    fun find(place: String, save: Boolean = false, via: Boolean = false) {
         val my = ++search
-        later = null
+        if (!via) later = null
+        stopping = via
         val favs = Favs.parse(prefs.favorites)
         val fav = if (save) null else Favs.exact(place, favs)
         // 긴 이야기를 장소로 찾으면 카카오가 오류 400을 냄(실제 폰 기록). 혼잣말이 밖으로 나가지 않게도 함
@@ -686,7 +767,7 @@ class DriveService : Service() {
         val key = prefs.restKey
         if (key.isEmpty()) { saving = null; tell("카카오 REST API 키를 설정에 넣어 주세요", false); return }
         set { copy(message = "'$place' 찾는 중", list = emptyList()) }
-        Log2.add("장소 찾기: $place")
+        Log2.add("장소 찾기: $place", "장소 찾기")
         val lat = here?.latitude; val lon = here?.longitude
         Thread {
             val r = runCatching {
@@ -700,6 +781,7 @@ class DriveService : Service() {
                 }
                 when {
                     l.isEmpty() && fav != null -> tell("저장한 '${fav.name}'의 주소를 카카오에서 찾지 못했습니다. 설정에서 주소를 확인해 주세요")
+                    l.isEmpty() && via -> { stopping = false; tell("'$place', 찾지 못했어요. 가던 길로 계속 안내합니다") } // 다시 물으면 그 대답이 목적지를 바꿔 버림
                     l.isEmpty() -> again("'$place', 찾지 못했어요.")
                     one != null -> chosen(one)
                     else -> offer(l, 0)
@@ -709,10 +791,25 @@ class DriveService : Service() {
     }
 
     fun choose(i: Int) { val p = screen.list.getOrNull(i) ?: return; val v = saving; answered(); saving = v; chosen(p) }
-    private fun chosen(p: Place) { if (saving != null) named(Saving(p.address, p.name)) else go(p) }
+    /** 지금 찾는 곳이 목적지가 아니라 들를 곳인지 */
+    private var stopping = false
+    private fun visit(p: Place) {
+        val to = target; val h = here
+        if (to == null || h == null || !guide.connected) { go(p); return }
+        tell("${p.name} 들렀다가 ${to.name}, 안내를 시작합니다")
+        guide.go(h.latitude to h.longitude, to, p)
+    }
+    internal fun road(k: Kind) {
+        guide.kind = k
+        val to = target; val h = here
+        if (to == null || h == null || !guide.connected || screen.goal != null) { tell("이번 운전은 ${k.say.removeSuffix(" 먼저")}로 안내하겠습니다"); return }
+        tell("${to.name}, ${k.say.removeSuffix(" 먼저")}로 다시 찾겠습니다")
+        guide.go(h.latitude to h.longitude, to, guide.stop)
+    }
+    private fun chosen(p: Place) { if (saving != null) named(Saving(p.address, p.name)) else if (stopping) { stopping = false; visit(p) } else go(p) }
 
     private fun go(p: Place) {
-        fixUntil = System.currentTimeMillis() + FIX_WAIT
+        fixUntil = System.currentTimeMillis() + FIX_WAIT; stopping = false
         val h = here
         if (h == null || !guide.connected) {
             later = p
@@ -729,14 +826,14 @@ class DriveService : Service() {
 
     /** 화면에 보이고 소리로도 말함 */
     private fun tell(m: String, voice: Boolean = true, speech: String? = null) {
-        Log2.add("알림: ${m.replace("\n", " ")}")
+        Log2.add("알림: ${m.replace("\n", " ")}", "알림")
         set { copy(message = m) }
         main.removeCallbacks(clearMessage); main.postDelayed(clearMessage, if (voice) 8000 else 20_000)
         if (voice && driving) {
-            chatting = ""; said++; prompt = speech ?: m
-            if (tts?.speak(prompt, TextToSpeech.QUEUE_FLUSH, null, "$said") != TextToSpeech.SUCCESS) spoken()
+            chatting = ""; speak(speech ?: m)
         }
     }
+    private fun speak(s: String) { said++; prompt = s; if (tts?.speak(s, TextToSpeech.QUEUE_FLUSH, null, "$said") != TextToSpeech.SUCCESS) spoken() }
 
     private fun spoken() { spokenAt = System.currentTimeMillis(); main.post { if (tts?.isSpeaking != true) chatting = "" }; ear?.appVoice(false) }
 
@@ -744,7 +841,7 @@ class DriveService : Service() {
 
     companion object {
         /** "뭐가 바뀌었어"의 대답. 새 버전을 낼 때마다 고칠 것 */
-        const val NEWS = "이번 버전부터 지도에 내 차가 노란 화살표로 나오고, 갈 길은 녹색으로 보입니다"
+        const val NEWS = "이번 버전부터 운전 중에 앱이 꺼져도 스스로 다시 켜져서 가던 길을 이어 안내하고, 저와 말하는 중에도 가까운 회전과 단속은 안내 소리가 나옵니다. 화면에는 갈 차로, 위험한 곳, 도착 시각이 나옵니다. 주유소 들렀다 가자, 무료 도로로 가자라고도 해 보세요"
         /** (바로 떠날 곳, 고를 목록). 저장한 이름 그대로면 바로, 비슷하면 저장한 곳을 목록 맨 위에 놓고 물어봄 */
         internal fun look(p: Places, said: String, fav: Fav?, favs: List<Fav>, lat: Double?, lon: Double?): Pair<Place?, List<Place>> {
             if (fav != null) {
@@ -758,11 +855,14 @@ class DriveService : Service() {
             return if (near.isEmpty()) Places.sure(said, l) to l else null to (near + l).take(9)
         }
 
-        private const val LONG = 30; private const val PAGE = 3; private const val TRIES = 2
+        private const val GUIDE_MAX = 12_000L; private const val LONG = 30; private const val PAGE = 3; private const val TRIES = 2
         private const val SILENCE = 8000L; private const val HOLD = 900L; private const val HALF_WAIT = 6000L; private const val ECHO_TAIL = 2500L; private const val FIX_WAIT = 12_000L
         private val FILLER = setOf("네", "예", "응", "어", "음", "아", "그", "저기", "어디", "그래")
         private val BRIGHT = listOf(0.15f, 0.35f, 0.65f, 1f)
-        const val DRIVE = "drive"; const val OFF = "off"
+        /** 되살리기: 10분 안에 여러 번 죽으면 처음엔 목적지를, 그다음엔 켜기를 포기함. 10분 넘게 꺼져 있었으면 목적지를 잇지 않음 */
+        private const val REVIVE_TIME = 600_000L; private const val REVIVE_TRIP = 3; private const val REVIVE_MOST = 6
+        private const val TRIP_KEEP = 600_000L; private const val PAUSE_KEEP = 3 * 3600_000L; private const val BEAT = 30_000L; private const val OPEN_WAIT = 6000L; private const val OPENS = 3
+        const val DRIVE = "drive"; const val BOOT = "boot"; const val OFF = "off"
         const val OFF_WAIT = 5000L // 시동 걸 때 전기가 잠깐 끊겨도 꺼지지 않게 기다림
         @Volatile var driving = false; private set
         const val UPDATE_FIRST = 60_000L; const val UPDATE_RETRY = 300_000L; const val INSTALL_WAIT = 5000L

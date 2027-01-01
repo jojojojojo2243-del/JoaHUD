@@ -145,4 +145,22 @@ class ScreenTest {
             assertTrue("${n}번째: 화면이 닫혀야 함", act.isFinishing); assertEquals(Screen(), DriveService.screen); assertNull(DriveService.onChange)
         }
     }
+
+    /** 차로, 위험 구간, 휴게소, 도착 시각 */
+    @Test fun roadDetails() {
+        assertEquals(Lane(listOf(270, 0), 270), Turns.lane(2 + 8, 2)); assertEquals(Lane(listOf(45, 90), null), Turns.lane(16 + 32, 0)); assertEquals(Lane(listOf(180), 180), Turns.lane(1, 1))
+        val codes = com.kakaomobility.knsdk.guidance.knguidance.safetyguide.objects.KNSafetyCode.values().map { it.name }
+        assertTrue("단속은 위험 구간으로 안 나옴", codes.none { Turns.camera(it).isNotEmpty() && Turns.danger(it).isNotEmpty() })
+        assertEquals("카카오 이름과 맞는 위험 구간 수", 21, codes.count { Turns.danger(it).isNotEmpty() })
+        val t = java.util.Calendar.getInstance().apply { set(2027, 0, 1, 23, 50, 0) }.timeInMillis
+        assertEquals("12:05 도착", HudView.arrive(900, t)); assertEquals("11:50 도착", HudView.arrive(0, t))
+        val v = hud(); val l = listOf(Lane(listOf(270), null), Lane(listOf(270, 0), null), Lane(listOf(0), 0), Lane(listOf(0), 0), Lane(listOf(0, 90), null), Lane(listOf(90), null))
+        val near = Nav(true, "왼쪽 방향", 315, 340, "유성대로", "우회전", 520, 12_400, 1500, lanes = l, laneMeters = 300, danger = "어린이 보호구역", dangerMeters = 240)
+        v.show(Screen(near, 52, "듣는 중")); shot(v, "13_차로"); v.show(Screen(near, 52, "듣는 중", size = 3)); shot(v, "13_차로_큰글씨")
+        v.show(Screen(near, 52, "듣는 중", "대전역, 안내를 시작합니다")); shot(v, "13_차로_알림")
+        v.show(Screen(near.copy(camera = "신호·과속 단속", limit = 50, cameraMeters = 180), 52, "듣는 중", map = true)); shot(v, "13_차로_지도")
+        v.show(Screen(near.copy(lanes = List(9) { l[it % 6] }), 52, "듣는 중")); shot(v, "13_차로_9개")
+        v.show(Screen(Nav(true, "고속도로 출구", 45, 32_000, "경부고속도로", "", -1, 133_000, 7900, rest = "옥천휴게소", restMeters = 8200, danger = "안개 잦은 곳", dangerMeters = 500), 98, "듣는 중")); shot(v, "13_고속도로")
+        v.show(Screen(Nav(true, "좌회전", 270, 2100, "", "", -1, 9000, 800, danger = "지금 길이 얼음", dangerMeters = 90), 40, "듣는 중", map = true)); shot(v, "13_위험_지도")
+    }
 }

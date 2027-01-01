@@ -19,10 +19,12 @@ import com.kakaomobility.knsdk.guidance.knguidance.KNGuidance_VoiceGuideDelegate
 import com.kakaomobility.knsdk.guidance.knguidance.common.KNLocation
 import com.kakaomobility.knsdk.guidance.knguidance.locationguide.KNGuide_Location
 import com.kakaomobility.knsdk.guidance.knguidance.routeguide.KNGuide_Route
+import com.kakaomobility.knsdk.guidance.knguidance.routeguide.objects.KNHighwayRG_TG
 import com.kakaomobility.knsdk.guidance.knguidance.routeguide.objects.KNMultiRouteInfo
 import com.kakaomobility.knsdk.guidance.knguidance.safetyguide.KNGuide_Safety
 import com.kakaomobility.knsdk.guidance.knguidance.safetyguide.objects.KNSafety
 import com.kakaomobility.knsdk.guidance.knguidance.safetyguide.objects.KNSafety_Camera
+import com.kakaomobility.knsdk.guidance.knguidance.safetyguide.objects.KNSafety_Caution
 import com.kakaomobility.knsdk.guidance.knguidance.safetyguide.objects.KNSafety_Section
 import com.kakaomobility.knsdk.guidance.knguidance.voiceguide.KNGuide_Voice
 import com.kakaomobility.knsdk.trip.kntrip.KNTrip
@@ -35,10 +37,36 @@ data class Nav(
     val nextTurn: String = "", val nextMeters: Int = -1,
     val leftMeters: Int = -1, val leftSeconds: Int = -1,
     val camera: String = "", val limit: Int = 0, val cameraMeters: Int = -1,
-    val sectionAverage: Int = -1
+    val sectionAverage: Int = -1,
+    /** 가까운 갈림길의 차로(왼쪽부터)와 그곳까지의 거리 */
+    val lanes: List<Lane> = emptyList(), val laneMeters: Int = -1,
+    /** 앞의 위험한 곳(사고 잦은 곳, 안개, 공사 …) */
+    val danger: String = "", val dangerMeters: Int = -1,
+    /** 고속도로: 다음 휴게소와 요금소 */
+    val rest: String = "", val restMeters: Int = -1, val toll: String = "", val tollMeters: Int = -1, val fare: Int = 0
 )
 
+/** 차로 하나. turns: 그 차로에서 갈 수 있는 쪽(각도), go: 내가 갈 길이면 그쪽 각도, 아니면 null */
+data class Lane(val turns: List<Int>, val go: Int?)
+
 object Turns {
+    /** 카카오 차로 숫자: 1 유턴, 2 좌회전, 4 왼쪽, 8 직진, 16 오른쪽, 32 우회전을 더한 것. 강조는 1~6 차례 (카카오 화면 부품 knsdk_ui의 차로 그림으로 확인) */
+    private val LANE = listOf(180, 270, 315, 0, 45, 90)
+    fun lane(type: Int, highlight: Int) = Lane(LANE.filterIndexed { i, _ -> type and (1 shl i) != 0 }, LANE.getOrNull(highlight - 1))
+
+    /** 운전자가 미리 알아야 할 위험만. 오르막, 쉼터, 요금소처럼 급하지 않은 것은 뺌 */
+    fun danger(code: String): String = when (code.removePrefix("KNSafetyCode_")) {
+        "TrafficAccidentPos", "CarAccidentPos", "IntentTrafficAccident" -> "사고 잦은 곳"
+        "PedestrianAccidentPos" -> "보행자 사고 잦은 곳"; "ChildrenAccidentPos" -> "어린이 사고 잦은 곳"
+        "DrowsyDrivingAccidentPos" -> "졸음 사고 잦은 곳"
+        "ChildrenProtectionZone" -> "어린이 보호구역"
+        "SharpTurnSection" -> "급커브"; "SteepDownhillSection" -> "급한 내리막"; "RoadNarrows" -> "차로 줄어듦"
+        "FallingRocksArea" -> "낙석 주의"; "FallingCaution" -> "추락 주의"; "SlippingRoad" -> "미끄러운 길"
+        "FogArea" -> "안개 잦은 곳"; "FogAreaLive" -> "지금 안개"; "FrozenRoad" -> "결빙 주의"; "FrozenRoadLive" -> "지금 길이 얼음"
+        "UnderPassFlood" -> "지하차도 침수"; "RailroadCrossing" -> "철길 건널목"; "AnimalsAppearingCaution" -> "야생동물 주의"; "Hump" -> "과속방지턱"
+        else -> ""
+    }
+
     /** 회전 코드 이름 → (읽는 말, 화살표 각도: 0=앞, 90=오른쪽, 180=뒤). 각도가 null이면 화살표 없이 글자만 */
     fun of(code: String): Pair<String, Int?> {
         val n = code.removePrefix("KNRGCode_")
@@ -96,6 +124,12 @@ object Turns {
     }
 }
 
+object Urgent {
+    private val KINDS = setOf("Turn", "DetailDir", "Hipass", "Safety", "SchoolZone", "Alert", "Alram", "BusLaneGuide")
+    /** 지금 못 들으면 길을 놓치거나 단속·위험을 모르는 안내. 멀리서 미리 하는 말은 가까워지면 또 나오므로 아님 */
+    fun of(code: String, dist: String) = code.removePrefix("KNVoiceCode_") in KINDS && !dist.endsWith("_Far")
+}
+
 /** 카카오 길안내 SDK를 다루는 곳. 밖으로 나가는 것: 위치와 목적지 (카카오모빌리티로) */
 class Guide(private val online: () -> Boolean, private val changed: (Nav) -> Unit, private val message: (String) -> Unit, private val ended: () -> Unit, private val speaking: (Boolean) -> Unit = {}, private val quiet: () -> Boolean = { false },
             private val where: () -> Pair<Double, Double>? = { null }) :
@@ -150,7 +184,7 @@ class Guide(private val online: () -> Boolean, private val changed: (Nav) -> Uni
 
     private var lastError = ""
     private var ready = false
-    private companion object { const val RETRY = 15_000L; const val REROUTE = 12_000L; const val OFFLINE = "C020" }
+    private companion object { const val RETRY = 15_000L; const val REROUTE = 12_000L; const val OFFLINE = "C020"; const val LANE_NEAR = 800; const val DANGER_NEAR = 600; const val EVENT_NEAR = 3000 }
     val connected get() = ready
 
     private fun explain(e: KNError): String {
@@ -166,18 +200,27 @@ class Guide(private val online: () -> Boolean, private val changed: (Nav) -> Uni
         }
     }
 
-    fun go(from: Pair<Double, Double>, to: Place) {
+    /** 길 종류와 들를 곳. 바꾼 뒤 go를 다시 부르면 적용됨 */
+    var kind = Kind.BEST
+    private var via: Place? = null
+    private fun priority() = when (kind) { Kind.BEST, Kind.FREE -> KNRoutePriority.KNRoutePriority_Recommand; Kind.FAST -> KNRoutePriority.KNRoutePriority_Time; Kind.SHORT -> KNRoutePriority.KNRoutePriority_Distance; Kind.HIGHWAY -> KNRoutePriority.KNRoutePriority_HighWay }
+    private fun avoid() = if (kind == Kind.FREE) KNRouteAvoidOption.KNRouteAvoidOption_Fare.value else KNRouteAvoidOption.KNRouteAvoidOption_None.value
+    /** 들를 곳을 이미 지났으면 다시 들르지 않음 */
+    val stop: Place? get() = via?.takeIf { runCatching { trip?.passedVias().isNullOrEmpty() }.getOrDefault(true) }
+
+    fun go(from: Pair<Double, Double>, to: Place, by: Place? = null) {
         if (!ready) { message("카카오 길안내가 아직 준비되지 않았습니다"); return }
-        val my = ++job; goal = to
+        val my = ++job; goal = to; via = by
         val a = KNSDK.convertWGS84ToKATEC(from.second, from.first)
         val b = KNSDK.convertWGS84ToKATEC(to.lon, to.lat)
         val s = KNPOI("출발", a.x.toInt(), a.y.toInt(), null)
         val g = KNPOI(to.name, b.x.toInt(), b.y.toInt(), to.address)
-        KNSDK.makeTripWithStart(s, g, null, null) { e, t ->
+        val v = by?.let { KNSDK.convertWGS84ToKATEC(it.lon, it.lat).let { c -> mutableListOf(KNPOI(by.name, c.x.toInt(), c.y.toInt(), by.address)) } }
+        KNSDK.makeTripWithStart(s, g, v, null) { e, t ->
             main.post {
                 if (my != job || !on) return@post
                 if (e != null || t == null) { message(e?.let { explain(it) } ?: "길을 만들지 못했습니다"); if (e?.code == OFFLINE) later(my, from); return@post }
-                t.routeWithPriority(KNRoutePriority.KNRoutePriority_Recommand, 0) { e2, r ->
+                t.routeWithPriority(priority(), avoid()) { e2, r ->
                     main.post {
                         if (my != job || !on) return@post
                         if (e2 != null || r.isNullOrEmpty()) { message(e2?.let { explain(it) } ?: "그곳까지 가는 길을 찾지 못했습니다"); if (e2?.code == OFFLINE) later(my, from) } else drive(t)
@@ -196,7 +239,7 @@ class Guide(private val online: () -> Boolean, private val changed: (Nav) -> Uni
             val to = goal
             if (!on || my != job || !lost || to == null) return@postDelayed
             val at = where() ?: from
-            if (at == null || !online()) later(my, from) else { Log2.add("길을 다시 찾아 봄"); go(at, to) }
+            if (at == null || !online()) later(my, from) else { Log2.add("길을 다시 찾아 봄"); go(at, to, stop) }
         }, REROUTE)
     }
 
@@ -206,16 +249,16 @@ class Guide(private val online: () -> Boolean, private val changed: (Nav) -> Uni
         g.safetyGuideDelegate = this; g.voiceGuideDelegate = this
         trip = t; route = null; safety = null; since = System.currentTimeMillis(); lost = false
         MapFeed.routes(emptyList())
-        if (t == null) g.startWithoutTrip() else g.startWithTrip(t, KNRoutePriority.KNRoutePriority_Recommand, 0)
+        if (t == null) g.startWithoutTrip() else g.startWithTrip(t, priority(), avoid())
         show()
     }
 
     /** 길안내만 끝내고 안전운전 안내로 돌아감 */
-    fun endTrip() { job++; lost = false; goal = null; if (ready && trip != null) { KNSDK.sharedGuidance()?.stop(); drive(null) } }
+    fun endTrip() { job++; lost = false; goal = null; via = null; if (ready && trip != null) { KNSDK.sharedGuidance()?.stop(); drive(null) } }
 
     /** 전부 끔 (시동 꺼짐) */
     fun close() {
-        job++; on = false; trip = null; route = null; safety = null; here = null
+        job++; on = false; via = null; kind = Kind.BEST; trip = null; route = null; safety = null; here = null
         if (ready) runCatching {
             KNSDK.sharedGuidance()?.let {
                 it.stop()
@@ -228,6 +271,8 @@ class Guide(private val online: () -> Boolean, private val changed: (Nav) -> Uni
         changed(Nav())
     }
 
+    /** 처음 들어온 정보와 못 읽은 정보를 한 번씩만 기록에 남김. 실제 길에서 오는지 알려고 */
+    private val got = java.util.Collections.synchronizedSet(HashSet<String>()); private val bad = java.util.Collections.synchronizedSet(HashSet<String>())
     private fun show() {
         val h = here; val r = route; val t = trip
         fun dist(l: KNLocation?) = if (h == null || l == null) -1 else h.distToLocation(l)
@@ -236,6 +281,18 @@ class Guide(private val online: () -> Boolean, private val changed: (Nav) -> Uni
         val cam = safety?.safetiesOnGuide.orEmpty().filterIsInstance<KNSafety_Camera>()
             .filter { !it.passed && Turns.camera(it.code.name).isNotEmpty() }
             .minByOrNull { if (it is KNSafety_Section) -1 else dist(it.location).let { d -> if (d < 0) Int.MAX_VALUE else d } }
+        // 덧붙는 정보에서 오류가 나도 회전 안내는 그대로 나오게 따로 묶음
+        fun <T> safe(what: String, none: T, f: () -> T): T = runCatching(f).getOrElse { if (bad.add(what)) Log2.add("$what 정보를 못 읽음: ${it.javaClass.simpleName}"); none }
+        val lane = safe("차로", null) { r?.lane?.takeIf { dist(it.location) in 0..LANE_NEAR } }
+        val lanes = safe("차로", emptyList<Lane>()) { lane?.laneInfos.orEmpty().map { Turns.lane(it.turnType.toInt(), it.highlightType.toInt()) } }.takeIf { l -> l.size in 2..12 && l.any { it.go != null } }.orEmpty()
+        val danger = safe("위험 구간", null) {
+            val a = safety?.safetiesOnGuide.orEmpty().filterIsInstance<KNSafety_Caution>().filter { !it.passed }.map { Turns.danger(it.code.name) to dist(it.location) }.filter { it.second in 0..DANGER_NEAR }
+            val b = r?.roadEvents.orEmpty().map { it.title.orEmpty().trim().take(14) to dist(it.location) }.filter { it.second in 0..EVENT_NEAR }
+            (a + b).filter { it.first.isNotEmpty() }.minByOrNull { it.second }
+        }
+        val rest = safe("휴게소", null) { r?.hwInfo?.nearSas.orEmpty().map { it.nodeName.orEmpty() to dist(it.location) }.filter { it.first.isNotEmpty() && it.second >= 0 }.minByOrNull { it.second } }
+        val toll = safe("요금소", null) { r?.hwInfo?.nearRgs.orEmpty().filterIsInstance<KNHighwayRG_TG>().map { Triple(it.nodeName.orEmpty(), dist(it.location), it.tollFare) }.filter { it.first.isNotEmpty() && it.second >= 0 }.minByOrNull { it.second } }
+        for ((k, v) in listOf("차로" to lanes.isNotEmpty(), "위험 구간" to (danger != null), "휴게소" to (rest != null), "요금소" to (toll != null))) if (v && got.add(k)) Log2.add("$k 정보가 들어옴")
         changed(Nav(
             guiding = t != null,
             turn = c?.first ?: "", angle = c?.second, turnMeters = dist(cur?.location), road = cur?.nodeName ?: "",
@@ -243,7 +300,9 @@ class Guide(private val online: () -> Boolean, private val changed: (Nav) -> Uni
             nextMeters = if (cur?.location != null && next?.location != null) cur.location.distToLocation(next.location) else -1,
             leftMeters = t?.remainDist() ?: -1, leftSeconds = t?.remainTime() ?: -1,
             camera = cam?.let { Turns.camera(it.code.name) } ?: "", limit = cam?.speedLimit ?: 0, cameraMeters = dist(cam?.location),
-            sectionAverage = (cam as? KNSafety_Section)?.sectionAvrSpeed ?: -1))
+            sectionAverage = (cam as? KNSafety_Section)?.sectionAvrSpeed ?: -1,
+            lanes = lanes, laneMeters = if (lanes.isEmpty()) -1 else dist(lane?.location), danger = danger?.first ?: "", dangerMeters = danger?.second ?: -1,
+            rest = rest?.first ?: "", restMeters = rest?.second ?: -1, toll = toll?.first ?: "", tollMeters = toll?.second ?: -1, fare = toll?.third ?: 0))
     }
 
     override fun guidanceDidUpdateLocation(g: KNGuidance, l: KNGuide_Location) { here = l.location; main.post { if (on) MapFeed.move(l) }; show() }
@@ -267,7 +326,8 @@ class Guide(private val online: () -> Boolean, private val changed: (Nav) -> Uni
     override fun guidanceDidUpdateRoutes(g: KNGuidance, r: List<KNRoute>, m: KNMultiRouteInfo?) { main.post { if (on && trip != null) MapFeed.routes(r) } }
     override fun guidanceDidUpdateIndoorRoute(g: KNGuidance, r: KNRoute?) {}
 
-    override fun shouldPlayVoiceGuide(g: KNGuidance, v: KNGuide_Voice, d: MutableList<ByteArray>) = !quiet()
+    override fun shouldPlayVoiceGuide(g: KNGuidance, v: KNGuide_Voice, d: MutableList<ByteArray>) = (!quiet() || Urgent.of(v.voiceCode.name, v.voiceDist.name))
+        .also { if (!it) Log2.add("카카오 안내를 미룸 (대답 듣는 중): ${v.voiceCode.name.substringAfter('_')} ${v.voiceDist.name.substringAfter('_')}") }
     override fun willPlayVoiceGuide(g: KNGuidance, v: KNGuide_Voice) = speaking(true)
     override fun didFinishPlayVoiceGuide(g: KNGuidance, v: KNGuide_Voice) = speaking(false)
 }

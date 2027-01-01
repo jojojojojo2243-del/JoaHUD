@@ -83,14 +83,18 @@ class HudView(c: Context) : View(c) {
             val tx = if (n.angle != null) m + r * 2.25f else m
             text(c, meters(n.turnMeters), tx, h * 0.21f, h * 0.2f, ink.turn, mid - tx)
             text(c, n.turn, tx, h * 0.375f, minOf(h * 0.13f * k, h * 0.155f), ink.main, mid - tx)
-            val left = if (n.leftMeters >= 0) "남은 ${meters(n.leftMeters)}" + (if (n.leftSeconds >= 0) "  ${time(n.leftSeconds)}" else "") else ""
+            val left = if (n.leftMeters >= 0) meters(n.leftMeters) + (if (n.leftSeconds >= 0) "  ${time(n.leftSeconds)}  ${arrive(n.leftSeconds)}" else "") else ""
             val next = if (n.nextTurn.isNotEmpty()) "다음 ${n.nextTurn}" + (if (n.nextMeters >= 0) " ${meters(n.nextMeters)}" else "") else ""
             // 알림이 떠 있으면 아래쪽을 비움. 자리가 모자라면 다음 회전, 도로 이름 순서로 뺌
-            val size = h * 0.115f * k; val step = size * 1.2f; val room = h * (if (note.isEmpty()) 0.88f else 0.7f) - h * 0.41f
+            val size = h * 0.115f * k; val step = size * 1.2f; val lane = n.lanes.isNotEmpty() && note.isEmpty()
+            val top = h * if (lane) 0.67f else 0.41f // 차로가 나오면 그 아래부터 씀
+            if (lane) lanes(c, n.lanes, m, h * 0.42f, mid - m, h * 0.22f)
+            val room = h * (if (note.isEmpty()) 0.88f else 0.7f) - top
             val fit = (room / step + 0.05f).toInt()
-            val rows = listOf(n.road, next, left).filter { it.isNotEmpty() }.toMutableList()
-            for (x in listOf(next, n.road)) if (rows.size > fit) rows.remove(x)
-            rows.take(maxOf(fit, 1)).forEachIndexed { i, t -> text(c, t, m, h * 0.41f + step * (i + 0.92f), size, ink.main, mid - m) }
+            val road = if (n.rest.isNotEmpty() && n.restMeters in 0..n.turnMeters) "${n.rest} ${meters(n.restMeters)}" else n.road // 회전이 아직 멀면 다음 휴게소를 보여 줌
+            val rows = listOf(road, next, left).filter { it.isNotEmpty() }.toMutableList()
+            for (x in listOf(next, road)) if (rows.size > fit) rows.remove(x)
+            rows.take(maxOf(fit, 1)).forEachIndexed { i, t -> text(c, t, m, top + step * (i + 0.92f), size, ink.main, mid - m) }
         } else if (s.goal != null) {
             val g = s.goal!!; val r = h * 0.18f
             if (g.angle != null) arrow(c, m + r, h * 0.23f, r, g.angle)
@@ -115,6 +119,9 @@ class HudView(c: Context) : View(c) {
             text(c, if (avg) "평균 ${n.sectionAverage}" else meters(n.cameraMeters), tx, cy + h * 0.04f, h * 0.12f,
                 if (n.limit in 1 until n.sectionAverage) RED else ink.main, right - tx)
             if (note.isEmpty()) text(c, n.camera, right, h * 0.83f, h * 0.1f, ink.note, right - x0, Paint.Align.RIGHT)
+        } else if (n.danger.isNotEmpty()) {
+            text(c, meters(n.dangerMeters), right, h * 0.64f, h * 0.12f, ink.main, right - x0, Paint.Align.RIGHT)
+            if (note.isEmpty()) text(c, n.danger, right, h * 0.8f, h * 0.11f, ORANGE, right - x0, Paint.Align.RIGHT)
         }
         note(c, note, w, h, m)
     }
@@ -143,7 +150,9 @@ class HudView(c: Context) : View(c) {
             }
             text(c, n.camera + " " + if (n.sectionAverage >= 0) "평균 ${n.sectionAverage}" else meters(n.cameraMeters), x, h * 0.79f, h * 0.085f, if (n.limit in 1 until n.sectionAverage) RED else ink.note, room)
         }
-        if (n.guiding && n.leftMeters >= 0) text(c, "${meters(n.leftMeters)}" + if (n.leftSeconds >= 0) "  ${time(n.leftSeconds)}" else "", x, h * 0.93f, h * 0.1f, ink.main, room)
+        else if (n.danger.isNotEmpty()) text(c, "${n.danger} ${meters(n.dangerMeters)}", x, h * 0.79f, h * 0.085f, ORANGE, room)
+        if (n.lanes.isNotEmpty() && note.isEmpty()) lanes(c, n.lanes, x, h * 0.84f, room, h * 0.14f)
+        else if (n.guiding && n.leftMeters >= 0) text(c, meters(n.leftMeters) + if (n.leftSeconds >= 0) "  ${arrive(n.leftSeconds)}" else "", x, h * 0.93f, h * 0.1f, ink.main, room)
         else if (s.speed < 0) text(c, "위치 찾는 중", x, h * 0.93f, h * 0.09f, ink.main, room)
         if (note.isNotEmpty()) strip(c, note, w, h, h * 0.06f)
     }
@@ -166,7 +175,7 @@ class HudView(c: Context) : View(c) {
     }
 
     private fun list(c: Canvas, w: Float, h: Float, m: Float) {
-        text(c, if (s.list.size == 1) "여기가 맞나요?" else s.ask, m, h * 0.115f, h * 0.1f, ink.note, w - 2 * m)
+        text(c, if (s.list.size == 1 && !s.ask.startsWith("이어서")) "여기가 맞나요?" else s.ask, m, h * 0.115f, h * 0.1f, ink.note, w - 2 * m)
         val row = h * 0.25f
         s.list.forEachIndexed { i, q ->
             val top = h * 0.135f + i * row
@@ -180,8 +189,20 @@ class HudView(c: Context) : View(c) {
         }
     }
 
-    private fun arrow(c: Canvas, cx: Float, cy: Float, r: Float, deg: Int) {
-        p.color = ink.turn; p.style = Paint.Style.STROKE; p.strokeWidth = r * 0.38f; p.strokeJoin = Paint.Join.ROUND; p.strokeCap = Paint.Cap.BUTT
+    /** 차로: 갈 차로는 밝고 크게, 나머지는 흐린 선으로. 유리에서는 밝기 차이보다 모양 차이가 잘 보여 밑줄도 그음 */
+    private fun lanes(c: Canvas, l: List<Lane>, x: Float, y: Float, w: Float, h: Float) {
+        val cell = minOf(w / l.size, h * 1.05f)
+        l.forEachIndexed { i, a ->
+            val cx = x + cell * (i + 0.5f); val r = minOf(cell, h) * 0.4f; val cy = y + r * 1.05f
+            if (a.go != null) { thin(c, cx, cy, r, a.go, ink.turn, 0.34f); p.style = Paint.Style.FILL; p.color = ink.turn; c.drawRect(cx - cell * 0.38f, cy + r * 1.05f, cx + cell * 0.38f, cy + r * 1.25f, p) }
+            else for (t in a.turns.ifEmpty { listOf(0) }) thin(c, cx, cy, r * 0.8f, t, FAINT, 0.16f)
+        }
+    }
+    /** 차로용 화살표. 굵기와 색만 다르고 모양은 큰 화살표와 같음 */
+    private fun thin(c: Canvas, cx: Float, cy: Float, r: Float, deg: Int, color: Int, line: Float) = arrow(c, cx, cy, r, deg, color, line)
+
+    private fun arrow(c: Canvas, cx: Float, cy: Float, r: Float, deg: Int, color: Int = ink.turn, line: Float = 0.38f) {
+        p.color = color; p.style = Paint.Style.STROKE; p.strokeWidth = r * line; p.strokeJoin = Paint.Join.ROUND; p.strokeCap = Paint.Cap.BUTT
         val head: Path
         if (deg == 180) {
             c.drawPath(Path().apply { moveTo(cx + r * 0.45f, cy + r * 0.9f); lineTo(cx + r * 0.45f, cy - r * 0.2f)
@@ -199,6 +220,10 @@ class HudView(c: Context) : View(c) {
     companion object {
         // 유리에 비치면 어두워지므로 밝은 색만 씀 (회색과 짙은 빨강은 잘 안 보임)
         val GREEN = Color.rgb(70, 255, 130); val YELLOW = Color.rgb(255, 230, 60); val RED = Color.rgb(255, 105, 90)
+        val FAINT = Color.rgb(120, 150, 130)
+        /** "3:25 도착". 오전·오후는 지금과 헷갈릴 일이 없어 뺌 */
+        fun arrive(sec: Int, now: Long = System.currentTimeMillis()): String = java.util.Calendar.getInstance().apply { timeInMillis = now + sec * 1000L }.let {
+            val h = it.get(java.util.Calendar.HOUR); "${if (h == 0) 12 else h}:%02d 도착".format(it.get(java.util.Calendar.MINUTE)) }
         val ORANGE = Color.rgb(255, 180, 70)
         /** 글씨 색. main: 대부분의 글씨, turn: 화살표와 거리, note: 알림과 단속. 흰색은 하얀 도로와 겹치면 안 보여 처음 색으로 쓰지 않음 */
         class Ink(val name: String, val main: Int, val turn: Int, val note: Int)

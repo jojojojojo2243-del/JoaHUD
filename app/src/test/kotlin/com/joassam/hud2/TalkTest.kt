@@ -119,4 +119,35 @@ class TalkTest {
             assertTrue("긴 말에는 반응하지 않음", bad.count { !it[2].contains("좋아") || it[2].length > 6 } <= 3)
         }
     }
+
+    /** 대답을 기다리는 동안에도 가까운 회전·단속 소리는 나옴. 멀리서 미리 하는 말과 급하지 않은 말만 막음 */
+    @Test fun urgentGuideIsNeverMuted() {
+        for (c in listOf("Turn", "Safety", "SchoolZone", "Alert", "DetailDir")) for (d in listOf("None", "Middle", "Near", "AtPos")) assertTrue("$c $d", Urgent.of("KNVoiceCode_$c", "KNVoiceDist_$d"))
+        for (c in listOf("Turn", "Safety")) assertFalse(Urgent.of("KNVoiceCode_$c", "KNVoiceDist_Far"))
+        for (c in listOf("StartGuide", "RouteChanged", "GPSConnected", "MultiRoute", "EndGuide")) assertFalse(c, Urgent.of("KNVoiceCode_$c", "KNVoiceDist_None"))
+        val names = com.kakaomobility.knsdk.guidance.knguidance.voiceguide.KNVoiceCode.values().map { it.name.substringAfter('_') }
+        assertTrue("카카오의 실제 이름과 같은지: $names", listOf("Turn", "DetailDir", "Hipass", "Safety", "SchoolZone", "Alert", "Alram", "BusLaneGuide").all { it in names })
+        assertTrue(com.kakaomobility.knsdk.guidance.knguidance.voiceguide.KNVoiceDist.values().any { it.name == "KNVoiceDist_Far" })
+    }
+
+    /** 묻는 중에 안내가 끼어들면: 안내가 끝난 뒤 처음부터 다시 기다리고, 그동안 "못 들었어요"라고 하지 않음 */
+    @Test fun guideDuringAQuestionRestartsTheWait() {
+        val loop = shadowOf(Looper.getMainLooper()); loop.idle()
+        say("하이 조아"); rest(7000); s.guideVoice(true); rest(5000)
+        assertTrue(now.listening); assertFalse(now.message, now.message.contains("못"))
+        s.guideVoice(false); rest(7000); assertTrue(now.listening); assertFalse(now.message, now.message.contains("못"))
+        say("집으로 가자"); assertTrue(searching)
+        // 안내가 끝났다는 알림이 안 와도 끝없이 기다리지 않음
+        say("하이 조아"); s.guideVoice(true); rest(60_000); assertFalse(now.listening); s.guideVoice(false); assertFalse(now.listening)
+    }
+
+    /** 들를 곳을 찾다 말고 새 목적지를 말하면 새 목적지가 됨. 목적지가 없을 때 "들렀다 가자"는 그냥 목적지 */
+    @Test fun viaAndRoadTalk() {
+        val stop = s.javaClass.getDeclaredField("stopping").apply { isAccessible = true }; val late = s.javaClass.getDeclaredField("later").apply { isAccessible = true }
+        say("하이 조아", "주유소 들렀다 가자"); assertTrue(searching); assertFalse(stop.getBoolean(s))
+        say("하이 조아", "무료 도로로 가자"); assertTrue(now.message, now.message.contains("무료 도로로 안내"))
+        say("하이 조아", "고속도로로 가자"); assertTrue(now.message, now.message.contains("고속도로로 안내"))
+        s.aim(places[0]); s.find("시험", via = true); assertTrue(stop.getBoolean(s)); say("하이 조아"); assertFalse(stop.getBoolean(s))
+        s.offer(places, 0); say("2번"); assertEquals("시험 나게", (late.get(s) as Place).name)
+    }
 }

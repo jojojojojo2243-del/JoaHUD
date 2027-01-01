@@ -33,6 +33,10 @@ sealed interface Cmd {
     data object MapFar : Cmd
     /** 자주 가는 곳 등록. where: ""(물어봄), HERE, GOAL, 또는 찾을 곳. name: 부를 이름("" = 물어봄) */
     data class Save(val where: String, val name: String = "") : Cmd
+    /** 가는 길에 들를 곳 */
+    data class Via(val place: String) : Cmd
+    /** 길 종류 바꾸기 */
+    data class Road(val kind: Kind) : Cmd
     /** "가자"만 들림: 어디인지 다시 물어야 함 */
     data object Where : Cmd
     /** 목적지를 다시 말하기 */
@@ -42,6 +46,9 @@ sealed interface Cmd {
     /** 목록의 다음 세 곳 */
     data object More : Cmd
 }
+
+/** 길 종류. 시동을 걸 때마다 추천 길로 시작함 */
+enum class Kind(val say: String) { BEST("추천 길"), FAST("빠른 길"), SHORT("짧은 길"), FREE("무료 도로"), HIGHWAY("고속도로 먼저") }
 
 object Words {
     private const val JOA = "(좋아|조아|좋와|조와|초아|조화|즈와|즈아|저아|주아|죠아)"
@@ -76,6 +83,7 @@ object Words {
         val sound = "^(안내|음성|말)?(소리|볼륨|음량|음성|목소리)(크기)?$soft"; val size = "^(화면)?(글씨|글자)(크기)?$soft"
         val map = "(지금|지지?도|지지?독|집도|지득|지도지도|치도|시도|식도|지드|독|도|또)"
         val ink = "^(화면)?((글씨|글자)(색|색깔|색상)?|(색|색깔|색상))$soft"; val to = "(으로|로)?(바꿔|변경|해)?$end"
+        val road = "(으로|로)?(가자|가|가줘|갈래|안내|안내해|안내해줘|바꿔|바꿔줘|찾아줘|변경|변경해|해|해줘)?(요)?$"
         listOf(
             "$sound$top$end" to Cmd.Loudest, "$sound(크게|키워|올려|높여)$end" to Cmd.Louder, "$sound(작게|줄여|내려|낮춰)$end" to Cmd.Quieter,
             "$size$top$end" to Cmd.Biggest, "$size(크게|키워|올려|높여)$end" to Cmd.Bigger, "$size(작게|줄여|내려|낮춰)$end" to Cmd.Smaller,
@@ -96,6 +104,9 @@ object Words {
             "^${map}(좀|를)*(꺼|거|커)(워)?(줘|죠|져)?(요)?$" to Cmd.MapOff, "^${map}(좀|를)*(닫아|다아|다다|숨겨|없애|그만|그만봐|그어줘|치워)(줘)?$" to Cmd.MapOff,
             "^${map}(좀|를|더)*(크게|크게게|가까이|확대|키워)$end" to Cmd.MapNear, "^${map}(좀|를|더)*(작게|멀리|축소|줄여|넓게|찾기게)$end" to Cmd.MapFar,
             "^지도$" to Cmd.MapFlip,
+            "^(무료|무료도로|무료길|무료도로길|공짜길|국도|(톨비|돌비|털비|통행료|요금|톨게이트)(가)?(없는|엄는|엄|안내는|안나오는)(길|도로|데|곳))$road" to Cmd.Road(Kind.FREE),
+            "^(고속도로|고속도로길)$road" to Cmd.Road(Kind.HIGHWAY), "^(제일|가장|더)?(빠른)(길|도로|데)$road" to Cmd.Road(Kind.FAST),
+            "^(제일|가장|더)?(짧은|가까운)(길|도로)$road" to Cmd.Road(Kind.SHORT), "^(추천|원래|보통|처음)(길|도로)$road" to Cmd.Road(Kind.BEST),
             "^다시(한번)?(읽어|말해|들려)$end" to Cmd.Reread,
             "^(아니)?(다시|다시할게|다시말할게)$" to Cmd.Again,
             "^(다음|다음거|다른거|다른곳|더보여|다음보여|없어|여기없어)$end" to Cmd.More
@@ -138,6 +149,8 @@ object Words {
         else -> SAVE_PLACE.find(t)?.takeIf { it.range.first >= 2 }?.let { val h = head(raw, it.range.first); Cmd.Save(if (goal(h)) GOAL else h) }
             ?: nearSave(t)
     }
+    /** "주유소 들렀다 가자", "휴게소 들러서", "대전역 거쳐서 가" */
+    private val VIA = Regex("(에|를|을|좀|도|한번)*(들렀다가|들렀다|들렸다가|들렸다|들려다|들러|들려|들러서|들려서|들르자|들리자|들었다가|둘러서|둘렀다가|거쳐|거쳐서|거쳐쳐서|거초서|경유|경유해|경유해서)(갈래|가자|가줘|가|갈게|안내해줘|안내해|줘)?(요)?$")
     fun here(raw: String) = Regex("^$SPOT(로|요|야|를|을)?$").matches(flat(raw))
 
     /** 흔히 쓰는 이름이 조금 다르게 적힌 것("저갓집", "처 같집")을 바로잡음. 되읽고 확인받으므로 틀리면 고칠 수 있음 */
@@ -252,6 +265,7 @@ object Words {
         if (CANCEL.matches(t)) return Cmd.Cancel
         CONTROL.firstOrNull { it.first.matches(t) }?.let { return it.second }
         save(raw, t)?.let { return it }
+        VIA.find(t)?.takeIf { it.range.first >= 2 }?.let { m -> return Cmd.Via(head(raw, m.range.first).replace(Regex("^(가는\\s*길에|가다가|중간에)\\s*"), "").ifEmpty { return Cmd.Where }) }
         Asks.of(raw)?.let { return Cmd.Tell(it) }
         if (Asks.start(raw)) return Cmd.Talk("")
         if (!strict && Asks.chatty(raw)) return Cmd.Talk(raw.trim())
