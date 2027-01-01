@@ -154,7 +154,7 @@ class Guide(private val online: () -> Boolean, private val changed: (Nav) -> Uni
 
     /** 키는 할 때마다 새로 읽음. 운전 화면이 켜진 채 키를 넣거나 고쳐도 바로 쓰임 */
     private fun connect(key: () -> String, version: String, my: Int, before: String) {
-        if (!on || my != job) return
+        if (!on || my != job || ready) return // 늦게라도 연결됐으면 다시 연결하지 않음
         val k = key()
         if (k.isEmpty()) {
             val m = "카카오 네이티브 앱 키를 설정에 넣어 주세요"

@@ -67,7 +67,7 @@ object Words {
     private val WRONG = Regex("^(아니|아냐|아니야|아니요)*(거기|그거|그게|여기|이거|그곳|그쪽|거기가)?(말고|아니고|아니라|아니야|아닌데)(요)?")
     private val NO = Regex("^(아니|아냐|아니야|아니요|아니아니)$")
     private val GO = Regex("(으로|로|에)?(안내해줘|안내해|안내|가줘|가자고|가자|갈래|가|하자|과자|찾아줘|찾아)(요)?$")
-    private val STOP = Regex("^(길)?안내(종료|끝|그만|꺼|취소|중지)(해|해줘|줘)?$|^(그만|종료)(해|해줘)?$")
+    private val STOP = Regex("^(길)?안내(종료|끝|그만|꺼|취소|중지)(해|해줘|줘)?$|^(그만|종료)(해|해줘)?$|^(안내종|안종|안내?종(료|류|로)|안내(종류|종로))(해|해줘)?$") // 뒤쪽은 엔진이 "안내 종료"를 줄여 적은 것 (calls2.tsv)
     private val CANCEL = Regex("^(취소|아니|아니야|됐어|닫아)(해|해줘|요)?$")
     private val NUM = listOf(
         Regex("^(1|일|첫)(번|번째|째)?(으로|로)?(가자|가|선택)?$"),
@@ -81,7 +81,7 @@ object Words {
         val soft = "(를|을|좀|더|조금|아주|많이)*"; val end = "(해|해줘|줘|봐|해봐|주세요|해주세요|줄래|요)?$"
         val top = "(최대|최고|제일|가장|끝까지)(로|크게|밝게|높게|큰걸로|밝은걸로)?(키워|올려|높여)?"
         val sound = "^(안내|음성|말)?(소리|볼륨|음량|음성|목소리)(크기)?$soft"; val size = "^(화면)?(글씨|글자)(크기)?$soft"
-        val map = "(지금|지지?도|지지?독|집도|지득|지도지도|치도|시도|식도|지드|독|도|또)"
+        val map = "(지금|지지?도|지도도|지지?독|집도|지득|지도지도|치도|시도|식도|지드|독|도|또)"
         val ink = "^(화면)?((글씨|글자)(색|색깔|색상)?|(색|색깔|색상))$soft"; val to = "(으로|로)?(바꿔|변경|해)?$end"
         val road = "(으로|로)?(가자|가|가줘|갈래|안내|안내해|안내해줘|바꿔|바꿔줘|찾아줘|변경|변경해|해|해줘)?(요)?$"
         listOf(
@@ -96,7 +96,7 @@ object Words {
             "$ink(하늘|하늘색|파란색|파랑|파랑색)$to" to Cmd.Color(2), "$ink(하양|하얀색|하양색|흰색|하얀)$to" to Cmd.Color(3),
             "^(화면|글씨)?(좌우)?$soft(반전|뒤집어|뒤집기)$end" to Cmd.Flip,
             "^(모두|전부|다|화면|앱|조아)(을|를)?(꺼|끄기|종료|닫아)$end" to Cmd.AllOff,
-            "^(얼마나|몇분|몇분이나|몇키로|몇킬로|언제)(더)?(남았어|남았지|남았니|걸려|가야돼|가야해|도착해)$end" to Cmd.Left,
+            "^(얼마|얼마나)(남|남았|남았어|남아|았어|나았어)$" to Cmd.Left, "^(얼마나|몇분|몇분이나|몇키로|몇킬로|언제)(더)?(남았어|남았지|남았니|걸려|가야돼|가야해|도착해)$end" to Cmd.Left,
             "^(남은|도착)(거리|시간)(이|은)?(얼마야|얼마나돼|몇분이야|알려)?$end" to Cmd.Left,
             "^(도움말|명령어|사용법|뭐라고말해|뭐라고해|뭐라고하면돼)(알려)?$end" to Cmd.Help,
             // 엔진이 "지도"를 "지독", "집도", "지지도", "도"로도 적음 (maps.tsv)
@@ -189,7 +189,7 @@ object Words {
         // "조아"가 통째로 사라진 "하이 대화하자", "하이 버전 몇이야". 장소("하이마트 가자")는 여기서 받지 않음
         Regex("^(하이|하의|헤이|화이)").find(t)?.takeIf { CALL.find(t) == null }?.let {
             val r = t.substring(it.range.last + 1); val c = command(r, strict = true)
-            return if (c is Cmd.Tell || c is Cmd.Talk) restSpaced(raw, r) else null
+            return if (c is Cmd.Tell || c is Cmd.Talk || c == Cmd.Left) restSpaced(raw, r) else null
         }
         val m = CALL.find(t) ?: return null
         val rest = t.substring(m.range.last + 1)
@@ -272,7 +272,9 @@ object Words {
         if (VERB.matches(t)) return if (strict) null else Cmd.Where
         val m = GO.find(t)
         if (m != null && m.range.first >= 1) {
-            return Cmd.Go(head(raw, m.range.first))
+            // 받침 뒤에는 "으로"가 붙으므로(시청으로, 집으로), 받침 바로 뒤의 "로"는 이름의 일부임 (종로, 세종로, 강남로)
+            val name = t.substring(0, m.range.first); val road = m.groupValues[1] == "로" && name.last().let { it in '가'..'힣' && (it - '가') % 28 !in listOf(0, 8) }
+            return Cmd.Go(head(raw, m.range.first + if (road) 1 else 0))
         }
         return if (!strict && t.length >= 2) Cmd.Go(raw.trim().trimEnd(',', '.')) else null
     }

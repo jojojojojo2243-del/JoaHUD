@@ -61,4 +61,22 @@ class WordsTest {
             Words.command(w).let { org.junit.Assert.assertFalse("$f: $w → $it", it is Cmd.Via || it is Cmd.Road) }
         org.junit.Assert.assertEquals(Cmd.Go("고속도로휴게소"), Words.command("고속도로휴게소 가자")); org.junit.Assert.assertEquals(Cmd.Go("국도식당"), Words.command("국도식당 가자"))
     }
+
+    @Test fun namesEndingInRo() {
+        for ((a, b) in listOf("종로 가자" to "종로", "종로로 가자" to "종로", "세종로 가자" to "세종로", "테헤란로 안내해 줘" to "테헤란로", "시청으로 가자" to "시청", "본가로 가자" to "본가", "집으로 가자" to "집", "서울로 가자" to "서울", "대전역 가자" to "대전역", "하레하레 본점으로 가줘" to "하레하레 본점"))
+            org.junit.Assert.assertEquals(a, Cmd.Go(b), Words.command(a, strict = true))
+    }
+
+    /** 부름에 바로 이어 한 말 (calls2.tsv, 목소리 10개 × 조용·소음). 바로 함 / 되물음 / 반응 없음 */
+    @Test fun calledInOneBreath() {
+        val n = java.util.TreeMap<String, IntArray>()
+        for (l in javaClass.getResource("/calls2.tsv")!!.readText().lines().filter { it.isNotBlank() }) {
+            val (k, said, got) = l.split("\t"); val c = Words.afterCall(got)
+            if (k == "N") { org.junit.Assert.assertTrue("부르지 않았는데 명령으로 들음: $got → $c", c.isNullOrEmpty()); continue }
+            if (k == "X") continue
+            n.getOrPut(k) { IntArray(3) }[if (c == null) 2 else if (c == "") 1 else if (Words.command(c) == Words.command(said.substringAfter(", "))) 0 else 1]++
+            if (c == null) println("반응 없음: $got")
+        }
+        n.forEach { (k, v) -> println("한번에 $k: 바로 ${v[0]}, 되물음·다르게 ${v[1]}, 반응 없음 ${v[2]}") }
+    }
 }
