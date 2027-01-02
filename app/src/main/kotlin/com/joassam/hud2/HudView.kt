@@ -44,10 +44,23 @@ class HudView(c: Context) : View(c) {
         if (w > maxW) p.textSize = maxOf(size * maxW / w * 0.99f, size * 0.6f)
         var u = t
         if (p.measureText(u) > maxW) { while (u.length > 1 && p.measureText("$u…") > maxW) u = u.dropLast(1); u += "…" }
-        // 유리에 비치면 가는 획부터 안 보이므로 획을 굵게
-        p.style = Paint.Style.FILL_AND_STROKE; p.strokeWidth = p.textSize * 0.045f; p.strokeJoin = Paint.Join.ROUND
-        c.drawText(u, x, y, p); p.style = Paint.Style.FILL
+        draw(c, u, x, y)
     }
+
+    /** 유리에 비치면 가는 획부터 안 보이므로 획을 굵게. 한글은 획 사이가 좁아 숫자만큼 굵게 하면 메워져 뭉개지므로(조조 사진, v118) 조금만 굵게 하고 글자 사이를 벌림 */
+    private fun draw(c: Canvas, t: String, x: Float, y: Float) {
+        val align = p.textAlign; val size = p.textSize
+        val runs = RUNS.findAll(t).map { it.value }.toList()
+        fun wide(r: String) { p.letterSpacing = if (han(r)) HAN_GAP else 0f }
+        val w = runs.map { wide(it); p.measureText(it) }
+        // 벌린 만큼 넓어졌으면 그만큼 줄여 정해진 폭을 넘지 않게 함
+        p.letterSpacing = 0f; val plain = p.measureText(t); val k = if (w.sum() > plain) plain / w.sum() else 1f
+        p.textSize = size * k; p.textAlign = Paint.Align.LEFT; p.strokeJoin = Paint.Join.ROUND; p.style = Paint.Style.FILL_AND_STROKE
+        var at = x - when (align) { Paint.Align.RIGHT -> w.sum() * k; Paint.Align.CENTER -> w.sum() * k / 2; else -> 0f }
+        runs.forEachIndexed { i, r -> wide(r); p.strokeWidth = p.textSize * if (han(r)) HAN_BOLD else BOLD; c.drawText(r, at, y, p); at += w[i] * k }
+        p.letterSpacing = 0f; p.textSize = size; p.textAlign = align; p.style = Paint.Style.FILL
+    }
+    private fun han(r: String) = r[0] in '가'..'힣'
 
     override fun onDraw(c: Canvas) {
         hits.clear()
@@ -233,6 +246,9 @@ class HudView(c: Context) : View(c) {
         val COLORS = listOf(Ink("녹색", LIME, LIME, LEMON), Ink("노란색", LEMON, LEMON, LIME), Ink("하늘색", SKY, SKY, LEMON), Ink("하얀색", Color.WHITE, GREEN, YELLOW))
         /** 글씨 크기 단계: 작게, 보통, 크게, 가장 크게 */
         val SIZES = floatArrayOf(0.8f, 1f, 1.2f, 1.45f)
+        /** 글자 크기에 대한 덧그리는 굵기. 한글은 따로 */
+        const val BOLD = 0.045f; const val HAN_BOLD = 0.024f; const val HAN_GAP = 0.03f
+        private val RUNS = Regex("[가-힣]+|[^가-힣]+")
         fun meters(m: Int) = when { m < 0 -> ""; m < 1000 -> "${if (m >= 100) m / 10 * 10 else m}m"; m < 10_000 -> "%.1fkm".format(m / 1000f); else -> "${m / 1000}km" }
         fun time(sec: Int): String { val x = (sec + 59) / 60; return if (x >= 60) "${x / 60}시간 ${x % 60}분" else "${x}분" }
     }

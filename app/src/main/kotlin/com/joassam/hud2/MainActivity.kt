@@ -195,7 +195,8 @@ class MainActivity : Activity() {
 
     @SuppressLint("PackageManagerGetSignatures")
     private fun keyHash(): String {
-        val s = packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES).signingInfo?.apkContentsSigners?.firstOrNull() ?: return "확인하지 못함"
+        // 카카오 부품과 같은 방법으로 읽음. 서명을 바꾼 앱에서는 첫 서명의 값이 나오고, 카카오도 그 값을 봄
+        @Suppress("DEPRECATION") val s = packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNATURES).signatures?.firstOrNull() ?: return "확인하지 못함"
         return Base64.encodeToString(MessageDigest.getInstance("SHA-1").digest(s.toByteArray()), Base64.NO_WRAP)
     }
 

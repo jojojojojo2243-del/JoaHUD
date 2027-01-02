@@ -50,6 +50,9 @@ data class Nav(
 data class Lane(val turns: List<Int>, val go: Int?)
 
 object Turns {
+    /** 지금 안내가 "출발"이고 다음 회전을 알면 출발을 건너뜀 */
+    fun skip(cur: String?, next: String?) = cur != null && next != null && of(cur).first == "출발" && of(next).first.isNotEmpty()
+
     /** 카카오 차로 숫자: 1 유턴, 2 좌회전, 4 왼쪽, 8 직진, 16 오른쪽, 32 우회전을 더한 것. 강조는 1~6 차례 (카카오 화면 부품 knsdk_ui의 차로 그림으로 확인) */
     private val LANE = listOf(180, 270, 315, 0, 45, 90)
     fun lane(type: Int, highlight: Int) = Lane(LANE.filterIndexed { i, _ -> type and (1 shl i) != 0 }, LANE.getOrNull(highlight - 1))
@@ -276,7 +279,9 @@ class Guide(private val online: () -> Boolean, private val changed: (Nav) -> Uni
     private fun show() {
         val h = here; val r = route; val t = trip
         fun dist(l: KNLocation?) = if (h == null || l == null) -1 else h.distToLocation(l)
-        val cur = r?.curDirection; val next = r?.nextDirection
+        // 막 떠날 때 카카오의 첫 안내는 "0m 출발"이라 쓸모가 없음. 바로 다음 회전을 큰 자리에 보여 줌
+        val skip = Turns.skip(r?.curDirection?.rgCode?.name, r?.nextDirection?.rgCode?.name)
+        val cur = if (skip) r?.nextDirection else r?.curDirection; val next = if (skip) null else r?.nextDirection
         val c = cur?.let { Turns.of(it.rgCode.name) }
         val cam = safety?.safetiesOnGuide.orEmpty().filterIsInstance<KNSafety_Camera>()
             .filter { !it.passed && Turns.camera(it.code.name).isNotEmpty() }

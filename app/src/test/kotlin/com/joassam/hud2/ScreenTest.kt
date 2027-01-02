@@ -163,4 +163,19 @@ class ScreenTest {
         v.show(Screen(Nav(true, "고속도로 출구", 45, 32_000, "경부고속도로", "", -1, 133_000, 7900, rest = "옥천휴게소", restMeters = 8200, danger = "안개 잦은 곳", dangerMeters = 500), 98, "듣는 중")); shot(v, "13_고속도로")
         v.show(Screen(Nav(true, "좌회전", 270, 2100, "", "", -1, 9000, 800, danger = "지금 길이 얼음", dangerMeters = 90), 40, "듣는 중", map = true)); shot(v, "13_위험_지도")
     }
+
+    /** 조조 사진(v118): "출발"의 획 사이가 메워져 뭉개짐. 회전 이름 줄에서 켜진 점의 비율을 봄 (v118 0.67, 고친 뒤 0.58) */
+    @Test fun hangulStrokesStayApart() {
+        val v = hud(); v.show(Screen(Nav(true, "출발출발", null, 240, "", "", -1, 2300, 360), 0, "듣는 중"))
+        val b = Bitmap.createBitmap(1600, 720, Bitmap.Config.ARGB_8888); v.draw(Canvas(b))
+        val lit = ArrayList<Pair<Int, Int>>(); for (y in 185 until 292) for (x in 30 until 700) if (android.graphics.Color.green(b.getPixel(x, y)) > 128) lit += x to y
+        val w = lit.maxOf { it.first } - lit.minOf { it.first } + 1; val h = lit.maxOf { it.second } - lit.minOf { it.second } + 1
+        val full = lit.size.toDouble() / (w * h); println("측정 한글 채움: $full")
+        assertTrue("$full", full in 0.25..0.6)
+    }
+
+    @Test fun firstTurnInsteadOfStart() {
+        assertTrue(Turns.skip("KNRGCode_Start", "KNRGCode_LeftTurn"))
+        for ((a, c) in listOf("KNRGCode_Start" to null, null to "KNRGCode_LeftTurn", "KNRGCode_LeftTurn" to "KNRGCode_RightTurn")) org.junit.Assert.assertFalse(Turns.skip(a, c))
+    }
 }

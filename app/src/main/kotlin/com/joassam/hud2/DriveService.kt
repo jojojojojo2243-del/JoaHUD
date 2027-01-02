@@ -841,7 +841,7 @@ class DriveService : Service() {
 
     companion object {
         /** "뭐가 바뀌었어"의 대답. 새 버전을 낼 때마다 고칠 것 */
-        const val NEWS = "부르면서 바로 이어 말해도 더 잘 알아듣습니다. 하이 조아 안내 종료, 하이 조아 얼마나 남았어처럼 한 번에 말해 보세요. 종로처럼 로로 끝나는 이름도 제대로 찾습니다. 바로 앞 버전부터는 앱이 꺼져도 스스로 다시 켜지고, 주유소 들렀다 가자, 무료 도로로 가자라고도 할 수 있습니다"
+        const val NEWS = "한글이 뭉개져 보이지 않게 획을 가늘게 하고 글자 사이를 벌렸습니다. 숫자는 그대로 굵습니다. 막 출발할 때는 출발 대신 바로 다음 회전을 크게 보여 드립니다"
         /** (바로 떠날 곳, 고를 목록). 저장한 이름 그대로면 바로, 비슷하면 저장한 곳을 목록 맨 위에 놓고 물어봄 */
         internal fun look(p: Places, said: String, fav: Fav?, favs: List<Fav>, lat: Double?, lon: Double?): Pair<Place?, List<Place>> {
             if (fav != null) {
